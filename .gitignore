@@ -1,0 +1,20 @@
+# Android / Gradle
+.gradle/
+**/build/
+local.properties
+*.iml
+.idea/
+.cxx/
+.externalNativeBuild/
+
+# Signing material — never commit private keys
+*.jks
+*.keystore
+*.p12
+*.pem
+*.key
+*.p12.base64
+
+# Local/editor files
+.DS_Store
+Thumbs.db
