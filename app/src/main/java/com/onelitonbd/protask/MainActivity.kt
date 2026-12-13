@@ -194,7 +194,7 @@ private fun ProTaskApp() {
     var fileBrowserPath by rememberSaveable { mutableStateOf("") }
     var selectedFilePath by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedFileOriginal by remember { mutableStateOf<String?>(null) }
-    var undoEdit by remember { mutableStateOf<AppliedWorkspaceEdit?>(activeProject?.let { editJournal.latest(it.id) }) }
+    var undoEdit by remember { mutableStateOf<AppliedWorkspaceEdit?>(null) }
     var sandboxSmokeResult by rememberSaveable { mutableStateOf<String?>(null) }
     var sandboxSmokeError by rememberSaveable { mutableStateOf<String?>(null) }
     var sandboxSmokeRunning by remember { mutableStateOf(false) }
@@ -215,6 +215,7 @@ private fun ProTaskApp() {
     }
     var page by rememberSaveable { mutableStateOf(Page.PROJECTS) }
     var activeProject by remember { mutableStateOf(projects.firstOrNull()) }
+    LaunchedEffect(activeProject?.id) { undoEdit = activeProject?.let { editJournal.latest(it.id) } }
     var activeConversation by remember { mutableStateOf<Conversation?>(null) }
     var activeSheet by remember { mutableStateOf<Sheet?>(null) }
     var selectedModel by rememberSaveable { mutableStateOf(providerConfig?.modelId ?: "No model connected") }

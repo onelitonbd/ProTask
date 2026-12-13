@@ -74,13 +74,11 @@ class WorkspaceGitService(context: Context) {
             status.conflicting.forEach { add(GitFileChange(it, "Conflict")) }
         }.distinctBy { it.path }.sortedBy { it.path }.take(MAX_STATUS_ENTRIES)
         val output = ByteArrayOutputStream()
-        git.repository.newObjectReader().use { reader ->
-            DiffFormatter(output).use { formatter ->
-                formatter.setRepository(git.repository)
-                formatter.setDiffComparator(RawTextComparator.DEFAULT)
-                formatter.setDetectRenames(true)
-                formatter.scan().take(MAX_DIFF_FILES).forEach { formatter.format(it) }
-            }
+        DiffFormatter(output).use { formatter ->
+            formatter.setRepository(git.repository)
+            formatter.setDiffComparator(RawTextComparator.DEFAULT)
+            formatter.setDetectRenames(true)
+            formatter.scan().take(MAX_DIFF_FILES).forEach { entry -> formatter.format(entry) }
         }
         val diff = output.toString(Charsets.UTF_8.name()).take(MAX_DIFF_CHARS)
         return GitSnapshot(true, rows, diff, if (status.conflicting.isNotEmpty()) "Resolve Git conflicts before committing." else null)
