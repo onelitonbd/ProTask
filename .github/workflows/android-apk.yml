@@ -59,10 +59,9 @@ jobs:
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
             python3 - "$RUNNER_TEMP/proot-build.log" <<'PY'
-          import pathlib, re, sys
+          import pathlib, sys
           lines = pathlib.Path(sys.argv[1]).read_text(errors="replace").splitlines()
-          matches = [line for line in lines if re.search(r"error:|fatal:|failed|not found|No such file|undefined reference|configure:", line, re.I)]
-          for line in matches[-12:]:
+          for line in lines[-12:]:
               escaped = line.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
               print("::error title=PRoot native build diagnostic::" + escaped)
           PY
