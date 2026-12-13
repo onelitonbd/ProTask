@@ -77,6 +77,10 @@ mkdir -p "$WORK_DIR/out/talloc/include"
 cp "$TALLOC_DIR"/talloc.h "$WORK_DIR/out/talloc/include/"
 
 PROOT_DIR="$WORK_DIR/src/proot/src"
+ASHMEM_SOURCE="$PROOT_DIR/extension/ashmem_memfd/ashmem_memfd.c"
+if ! grep -q '#include <string.h>' "$ASHMEM_SOURCE"; then
+  sed -i '1i #include <string.h>' "$ASHMEM_SOURCE"
+fi
 (
   cd "$PROOT_DIR"
   export CC STRIP
