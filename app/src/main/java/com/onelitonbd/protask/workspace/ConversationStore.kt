@@ -93,29 +93,36 @@ class ConversationStore(context: Context) {
         decode(JSONObject(String(bytes, Charsets.UTF_8)))
     }.getOrDefault(Snapshot())
 
-    private fun encode(snapshot: Snapshot) = JSONObject()
-        .put("schemaVersion", SCHEMA_VERSION)
-        .put("conversations", JSONArray().apply {
-            snapshot.conversations.forEach { conversation ->
-                put(JSONObject()
-                    .put("id", conversation.id)
-                    .put("projectId", conversation.projectId)
-                    .put("title", conversation.title)
-                    .put("updatedAtEpochMs", conversation.updatedAtEpochMs)
-                    .put("messages", JSONArray().apply {
-                        conversation.messages.forEach { message ->
-                            put(JSONObject()
-                                .put("role", message.role)
-                                .put("content", message.content)
-                                .put("toolCallId", message.toolCallId)
-                                .put("toolName", message.toolName)
-                                .put("toolCalls", JSONArray().apply { message.toolCalls.orEmpty().forEach { put(JSONObject().put("id", it.id).put("name", it.name).put("argumentsJson", it.argumentsJson)) } })
-                        )
-                    }),
-                )
+    private fun encode(snapshot: Snapshot): JSONObject {
+        val conversationRows = JSONArray()
+        snapshot.conversations.forEach { conversation ->
+            val messageRows = JSONArray()
+            conversation.messages.forEach { message ->
+                val calls = JSONArray()
+                message.toolCalls.orEmpty().forEach { call ->
+                    calls.put(JSONObject().put("id", call.id).put("name", call.name).put("argumentsJson", call.argumentsJson))
+                }
+                messageRows.put(JSONObject()
+                    .put("role", message.role)
+                    .put("content", message.content)
+                    .put("toolCallId", message.toolCallId)
+                    .put("toolName", message.toolName)
+                    .put("toolCalls", calls))
             }
-        })
-        .put("projectInstructions", JSONObject().apply { snapshot.instructions.forEach { (id, value) -> put(id, value) } })
+            conversationRows.put(JSONObject()
+                .put("id", conversation.id)
+                .put("projectId", conversation.projectId)
+                .put("title", conversation.title)
+                .put("updatedAtEpochMs", conversation.updatedAtEpochMs)
+                .put("messages", messageRows))
+        }
+        val instructions = JSONObject()
+        snapshot.instructions.forEach { (id, value) -> instructions.put(id, value) }
+        return JSONObject()
+            .put("schemaVersion", SCHEMA_VERSION)
+            .put("conversations", conversationRows)
+            .put("projectInstructions", instructions)
+    }
 
     private fun decode(root: JSONObject): Snapshot {
         require(root.optInt("schemaVersion") == SCHEMA_VERSION) { "Unsupported ProTask backup version." }
