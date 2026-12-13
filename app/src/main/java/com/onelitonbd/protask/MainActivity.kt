@@ -1,8 +1,12 @@
 package com.onelitonbd.protask
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -73,6 +77,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.documentfile.provider.DocumentFile
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -81,6 +87,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import androidx.compose.foundation.layout.WindowInsets as ComposeWindowInsets
+import com.onelitonbd.protask.workspace.WorkspaceAccess
+import com.onelitonbd.protask.workspace.WorkspaceProject
+import com.onelitonbd.protask.workspace.WorkspaceRepository
 
 private val AppBg = Color(0xFF0D0D0F)
 private val SheetBg = Color(0xFF111113)
@@ -119,28 +128,85 @@ class MainActivity : ComponentActivity() {
 }
 
 private data class Conversation(val title: String, val preview: String = "")
-private data class Project(val name: String, val path: String, val conversations: List<Conversation>)
+private data class Project(
+    val workspace: WorkspaceProject,
+    val conversations: List<Conversation> = emptyList(),
+) {
+    val id: String get() = workspace.id
+    val name: String get() = workspace.name
+}
 private enum class Page { PROJECTS, CHAT }
 private enum class Sheet { NEW_PROJECT, QUICK_START, SETTINGS, MODELS, PROJECTS, INSPECTOR, ACTIONS, CUSTOMIZATIONS, CONVERSATION_MENU }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ProTaskApp() {
-    val projects = remember {
-        mutableStateListOf(
-            Project("MultiRouter", "~/Projects/MultiRouter", listOf(Conversation("what do you know about this", "now"))),
-            Project("Unknown Project", "~/Projects/Unknown Project", emptyList()),
-        )
+    val context = LocalContext.current
+    val repository = remember(context) { WorkspaceRepository(context) }
+    val projects = remember(repository) {
+        mutableStateListOf<Project>().apply {
+            addAll(repository.loadProjects().map(::Project))
+        }
     }
     var page by rememberSaveable { mutableStateOf(Page.PROJECTS) }
-    var activeProject by remember { mutableStateOf(projects.first()) }
+    var activeProject by remember { mutableStateOf(projects.firstOrNull()) }
     var activeConversation by remember { mutableStateOf<Conversation?>(null) }
     var activeSheet by remember { mutableStateOf<Sheet?>(null) }
     var selectedModel by rememberSaveable { mutableStateOf("No model connected") }
     var providerName by rememberSaveable { mutableStateOf("OpenAI-compatible") }
     var draft by rememberSaveable { mutableStateOf("") }
     var projectFilter by rememberSaveable { mutableStateOf("Projects") }
+    var selectedTreeUri by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedFolderLabel by rememberSaveable { mutableStateOf<String?>(null) }
+    var folderPickerError by rememberSaveable { mutableStateOf<String?>(null) }
+    var registryError by rememberSaveable { mutableStateOf<String?>(null) }
+    var reconnectProjectId by remember { mutableStateOf<String?>(null) }
     val sentMessages = remember { mutableStateListOf<String>() }
+
+    fun persistProjects() {
+        registryError = if (repository.saveProjects(projects.map { it.workspace })) {
+            null
+        } else {
+            "Project details could not be saved. Check device storage and try again."
+        }
+    }
+
+    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri == null) {
+            reconnectProjectId = null
+            return@rememberLauncherForActivityResult
+        }
+        try {
+            val grantFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            context.contentResolver.takePersistableUriPermission(uri, grantFlags)
+            val document = DocumentFile.fromTreeUri(context, uri)
+            require(document != null && document.isDirectory && document.canRead() && document.canWrite()) {
+                "Choose a folder that ProTask can read and write."
+            }
+            val folderLabel = WorkspaceAccess.displayName(context, uri)
+                ?: uri.lastPathSegment?.substringAfterLast(':')?.ifBlank { null }
+                ?: "Selected folder"
+            val reconnectId = reconnectProjectId
+            if (reconnectId != null) {
+                val index = projects.indexOfFirst { it.id == reconnectId }
+                if (index >= 0) {
+                    val current = projects[index]
+                    projects[index] = current.copy(
+                        workspace = current.workspace.copy(treeUri = uri.toString(), folderLabel = folderLabel),
+                    )
+                    persistProjects()
+                }
+                reconnectProjectId = null
+            } else {
+                selectedTreeUri = uri.toString()
+                selectedFolderLabel = folderLabel
+            }
+            folderPickerError = null
+        } catch (error: Exception) {
+            folderPickerError = error.message ?: "Could not keep access to that folder. Choose another folder."
+            reconnectProjectId = null
+        }
+    }
 
     Surface(color = AppBg, modifier = Modifier.fillMaxSize()) {
         Column(
@@ -154,25 +220,50 @@ private fun ProTaskApp() {
                 ProjectsToolbar(
                     selected = projectFilter,
                     onFilter = { activeSheet = Sheet.PROJECTS },
-                    onNewProject = { activeSheet = Sheet.NEW_PROJECT },
+                    onNewProject = {
+                        selectedTreeUri = null
+                        selectedFolderLabel = null
+                        folderPickerError = null
+                        activeSheet = Sheet.NEW_PROJECT
+                    },
                 )
+                registryError?.let { error ->
+                    Text(error, color = Color(0xFFFF9B8F), fontSize = 12.sp, modifier = Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 8.dp))
+                }
                 LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                    items(projects, key = { it.name }) { project ->
-                        ProjectGroup(
-                            project = project,
-                            onCreateConversation = {
-                                activeProject = project
-                                activeConversation = Conversation("New conversation")
-                                sentMessages.clear()
-                                page = Page.CHAT
-                            },
-                            onOpenConversation = { conversation ->
-                                activeProject = project
-                                activeConversation = conversation
-                                sentMessages.clear()
-                                page = Page.CHAT
-                            },
-                        )
+                    if (projects.isEmpty()) {
+                        item {
+                            EmptyProjects(onCreateProject = {
+                                selectedTreeUri = null
+                                selectedFolderLabel = null
+                                folderPickerError = null
+                                activeSheet = Sheet.NEW_PROJECT
+                            })
+                        }
+                    } else {
+                        items(projects, key = { it.id }) { project ->
+                            val hasAccess = WorkspaceAccess.hasPersistedReadWriteGrant(context, project.workspace.treeUri)
+                            ProjectGroup(
+                                project = project,
+                                hasFolderAccess = hasAccess,
+                                onReconnectFolder = {
+                                    reconnectProjectId = project.id
+                                    folderPicker.launch(null)
+                                },
+                                onCreateConversation = {
+                                    activeProject = project
+                                    activeConversation = Conversation("New conversation")
+                                    sentMessages.clear()
+                                    page = Page.CHAT
+                                },
+                                onOpenConversation = { conversation ->
+                                    activeProject = project
+                                    activeConversation = conversation
+                                    sentMessages.clear()
+                                    page = Page.CHAT
+                                },
+                            )
+                        }
                     }
                     item { Spacer(Modifier.height(18.dp)) }
                 }
@@ -186,18 +277,23 @@ private fun ProTaskApp() {
                     onSend = {
                         val message = draft.trim()
                         if (message.isNotEmpty()) {
-                            activeProject = projects.first()
-                            activeConversation = Conversation(message, "now")
-                            sentMessages.clear()
-                            sentMessages.add(message)
-                            draft = ""
-                            page = Page.CHAT
+                            val project = activeProject ?: projects.firstOrNull()
+                            if (project == null) {
+                                activeSheet = Sheet.NEW_PROJECT
+                            } else {
+                                activeProject = project
+                                activeConversation = Conversation(message, "now")
+                                sentMessages.clear()
+                                sentMessages.add(message)
+                                draft = ""
+                                page = Page.CHAT
+                            }
                         }
                     },
                 )
             } else {
                 ChatTopBar(
-                    title = activeConversation?.title ?: activeProject.name,
+                    title = activeConversation?.title ?: activeProject?.name ?: "New conversation",
                     onBack = { page = Page.PROJECTS },
                     onInspector = { activeSheet = Sheet.INSPECTOR },
                     onMore = { activeSheet = Sheet.CONVERSATION_MENU },
@@ -239,19 +335,51 @@ private fun ProTaskApp() {
         ) {
             when (sheet) {
                 Sheet.NEW_PROJECT -> NewProjectSheet(
-                    onCreate = { name, path ->
-                        val safeName = name.trim().ifBlank { "New Project" }
-                        projects.add(0, Project(safeName, path.trim().ifBlank { "~/Projects/$safeName" }, emptyList()))
-                        activeSheet = null
+                    selectedFolderLabel = selectedFolderLabel,
+                    pickerError = folderPickerError,
+                    onBrowse = {
+                        folderPickerError = null
+                        folderPicker.launch(null)
+                    },
+                    onCreate = { name ->
+                        val uri = selectedTreeUri?.let(Uri::parse)
+                        if (uri == null || !WorkspaceAccess.hasPersistedReadWriteGrant(context, uri.toString())) {
+                            folderPickerError = "Choose a folder first; ProTask needs persistent read and write access."
+                        } else {
+                            val label = selectedFolderLabel ?: "Selected folder"
+                            val workspace = WorkspaceRepository.createProject(name, uri, label)
+                            projects.add(0, Project(workspace))
+                            persistProjects()
+                            activeProject = projects.first()
+                            selectedTreeUri = null
+                            selectedFolderLabel = null
+                            activeSheet = null
+                        }
                     },
                     onClose = { activeSheet = null },
                 )
                 Sheet.QUICK_START -> NewProjectSheet(
                     quickStart = true,
-                    onCreate = { name, path ->
-                        val safeName = name.trim().ifBlank { "Quick Start" }
-                        projects.add(0, Project(safeName, path.trim().ifBlank { "~/Projects/$safeName" }, emptyList()))
-                        activeSheet = null
+                    selectedFolderLabel = selectedFolderLabel,
+                    pickerError = folderPickerError,
+                    onBrowse = {
+                        folderPickerError = null
+                        folderPicker.launch(null)
+                    },
+                    onCreate = { name ->
+                        val uri = selectedTreeUri?.let(Uri::parse)
+                        if (uri == null || !WorkspaceAccess.hasPersistedReadWriteGrant(context, uri.toString())) {
+                            folderPickerError = "Choose a folder first; ProTask needs persistent read and write access."
+                        } else {
+                            val label = selectedFolderLabel ?: "Selected folder"
+                            val workspace = WorkspaceRepository.createProject(name.ifBlank { "Quick Start" }, uri, label)
+                            projects.add(0, Project(workspace))
+                            persistProjects()
+                            activeProject = projects.first()
+                            selectedTreeUri = null
+                            selectedFolderLabel = null
+                            activeSheet = null
+                        }
                     },
                     onClose = { activeSheet = null },
                 )
@@ -272,8 +400,16 @@ private fun ProTaskApp() {
                 )
                 Sheet.INSPECTOR -> InspectorSheet()
                 Sheet.ACTIONS -> ActionsSheet(
-                    onNewProject = { activeSheet = Sheet.NEW_PROJECT },
-                    onQuickStart = { activeSheet = Sheet.QUICK_START },
+                    onNewProject = {
+                        selectedTreeUri = null
+                        selectedFolderLabel = null
+                        activeSheet = Sheet.NEW_PROJECT
+                    },
+                    onQuickStart = {
+                        selectedTreeUri = null
+                        selectedFolderLabel = null
+                        activeSheet = Sheet.QUICK_START
+                    },
                     onModels = { activeSheet = Sheet.MODELS },
                     onDismiss = { activeSheet = null },
                 )
@@ -281,6 +417,27 @@ private fun ProTaskApp() {
                 Sheet.CONVERSATION_MENU -> ConversationMenuSheet(activeConversation?.title ?: "Conversation")
             }
         }
+    }
+}
+
+@Composable
+private fun EmptyProjects(onCreateProject: () -> Unit) {
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 28.dp).padding(top = 72.dp, bottom = 40.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Icon(Icons.Outlined.FolderOpen, contentDescription = null, tint = TextMuted, modifier = Modifier.size(34.dp))
+        Spacer(Modifier.height(16.dp))
+        Text("Choose a project folder", color = TextMain, fontSize = 17.sp, fontWeight = FontWeight.Medium)
+        Spacer(Modifier.height(7.dp))
+        Text(
+            "Projects stay in a folder you choose. ProTask remembers access across app restarts.",
+            color = TextMuted,
+            fontSize = 13.sp,
+            lineHeight = 19.sp,
+        )
+        Spacer(Modifier.height(18.dp))
+        TextButton(onClick = onCreateProject) { Text("Create your first project", color = Color(0xFFB7AEFF)) }
     }
 }
 
@@ -333,6 +490,8 @@ private fun ProjectsToolbar(selected: String, onFilter: () -> Unit, onNewProject
 @Composable
 private fun ProjectGroup(
     project: Project,
+    hasFolderAccess: Boolean,
+    onReconnectFolder: () -> Unit,
     onCreateConversation: () -> Unit,
     onOpenConversation: (Conversation) -> Unit,
 ) {
@@ -343,8 +502,18 @@ private fun ProjectGroup(
         ) {
             Icon(Icons.Outlined.FolderOpen, contentDescription = null, tint = TextMuted, modifier = Modifier.size(19.dp))
             Spacer(Modifier.width(10.dp))
-            Text(project.name, color = TextMuted, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            IconButton(onClick = onCreateConversation, modifier = Modifier.size(38.dp)) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(project.name, color = TextMuted, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    if (hasFolderAccess) project.workspace.folderLabel else "Folder access needed · tap to reconnect",
+                    color = if (hasFolderAccess) Color(0xFF66656B) else Color(0xFFFF9B8F),
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.clickable(onClick = if (hasFolderAccess) onCreateConversation else onReconnectFolder),
+                )
+            }
+            IconButton(onClick = if (hasFolderAccess) onCreateConversation else onReconnectFolder, modifier = Modifier.size(38.dp)) {
                 Icon(Icons.Outlined.Add, contentDescription = "New chat in ${project.name}", tint = TextMuted)
             }
         }
@@ -515,99 +684,66 @@ private fun SheetDragHandle() {
 @Composable
 private fun NewProjectSheet(
     quickStart: Boolean = false,
-    onCreate: (String, String) -> Unit,
+    selectedFolderLabel: String?,
+    pickerError: String?,
+    onBrowse: () -> Unit,
+    onCreate: (String) -> Unit,
     onClose: () -> Unit,
 ) {
     var name by rememberSaveable { mutableStateOf(if (quickStart) "Quick Start" else "") }
-    var path by rememberSaveable { mutableStateOf("") }
-    var showFolderPicker by rememberSaveable { mutableStateOf(false) }
-
-    if (showFolderPicker) {
-        FolderPickerPreview(
-            currentPath = path.ifBlank { "/data/user/0/com.onelitonbd.protask/files/" },
-            onChoose = { path = it; showFolderPicker = false },
-            onCancel = { showFolderPicker = false },
+    Column(Modifier.fillMaxWidth().padding(horizontal = 22.dp).padding(bottom = 24.dp)) {
+        Text(if (quickStart) "Quick Start" else "New Project", color = TextMain, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(8.dp))
+        Text(
+            if (quickStart) "Choose a folder for this quick workspace."
+            else "Select a folder you own. ProTask will remember its access across restarts.",
+            color = TextMuted,
+            fontSize = 14.sp,
+            lineHeight = 20.sp,
         )
-    } else {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 22.dp).padding(bottom = 24.dp)) {
-            Text(if (quickStart) "Quick Start" else "New Project", color = TextMain, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(8.dp))
-            Text(if (quickStart) "Create a lightweight workspace and start a conversation." else "Choose a workspace for your coding sessions.", color = TextMuted, fontSize = 14.sp)
-            Spacer(Modifier.height(22.dp))
-            LabeledInput("Project name", name, { name = it }, hint = "e.g. ProTask Android")
-            Spacer(Modifier.height(14.dp))
-            LabeledInput("Workspace folder", path, { path = it }, hint = "~/Projects/ProTask")
-            TextButton(onClick = { showFolderPicker = true }, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 0.dp, vertical = 4.dp)) {
-                Icon(Icons.Outlined.FolderOpen, contentDescription = null, tint = Accent, modifier = Modifier.size(17.dp))
-                Spacer(Modifier.width(7.dp))
-                Text("Browse folders", color = Color(0xFFB7AEFF), fontSize = 13.sp)
-            }
-            Text("Folder access is a visual prototype here; connect the Android file picker in a later build.", color = TextMuted, fontSize = 12.sp, lineHeight = 17.sp)
-            Spacer(Modifier.height(18.dp))
-            Button(
-                onClick = { onCreate(name, path) },
-                modifier = Modifier.fillMaxWidth().height(50.dp),
-                shape = RoundedCornerShape(15.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = Accent),
-            ) { Text(if (quickStart) "Start quick session" else "Create project", color = Color.White, fontWeight = FontWeight.SemiBold) }
-            TextButton(onClick = onClose, modifier = Modifier.align(Alignment.CenterHorizontally)) { Text("Cancel", color = TextMuted) }
-        }
-    }
-}
-
-@Composable
-private fun FolderPickerPreview(currentPath: String, onChoose: (String) -> Unit, onCancel: () -> Unit) {
-    var path by rememberSaveable(currentPath) { mutableStateOf(currentPath) }
-    val folders = listOf(".gemini", "MultiRouter", "ProTask", "etc", "logs", "runtime", "usr", "web")
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(
-                value = path,
-                onValueChange = { path = it },
-                modifier = Modifier.weight(1f),
-                singleLine = true,
-                shape = RoundedCornerShape(12.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = AccentBlue,
-                    unfocusedBorderColor = Stroke,
-                    focusedTextColor = TextMain,
-                    unfocusedTextColor = TextMain,
-                    cursorColor = Accent,
-                    focusedContainerColor = ComposerBg,
-                    unfocusedContainerColor = ComposerBg,
-                ),
-            )
-            Spacer(Modifier.width(8.dp))
-            Button(
-                onClick = { onChoose(path) },
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = AccentBlue),
-            ) { Text("OK", color = Color.White) }
-        }
+        Spacer(Modifier.height(22.dp))
+        LabeledInput("Project name", name, { name = it }, hint = "e.g. ProTask Android")
+        Spacer(Modifier.height(16.dp))
+        Text("Project folder", color = TextMuted, fontSize = 12.sp, modifier = Modifier.padding(bottom = 7.dp))
         Row(
-            modifier = Modifier.fillMaxWidth().height(45.dp).clickable {
-                path = path.trimEnd('/').substringBeforeLast('/', path) + "/"
-            }.padding(horizontal = 12.dp),
+            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                .background(ComposerBg).border(1.dp, Stroke, RoundedCornerShape(14.dp))
+                .clickable(onClick = onBrowse).padding(horizontal = 14.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("↑", color = TextMuted, fontSize = 20.sp)
-            Spacer(Modifier.width(18.dp))
-            Text("..", color = TextMuted, fontSize = 14.sp)
+            Icon(Icons.Outlined.FolderOpen, contentDescription = null, tint = if (selectedFolderLabel == null) TextMuted else Accent, modifier = Modifier.size(19.dp))
+            Spacer(Modifier.width(11.dp))
+            Text(
+                selectedFolderLabel ?: "Tap to choose a folder",
+                color = if (selectedFolderLabel == null) TextMuted else TextMain,
+                fontSize = 14.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Text("Browse", color = Color(0xFFB7AEFF), fontSize = 13.sp)
         }
-        folders.forEach { folder ->
-            Row(
-                modifier = Modifier.fillMaxWidth().height(45.dp).clip(RoundedCornerShape(10.dp))
-                    .clickable { path = path.trimEnd('/') + "/$folder/" }
-                    .padding(horizontal = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(Icons.Outlined.FolderOpen, contentDescription = null, tint = TextMuted, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(14.dp))
-                Text(folder, color = TextMain, fontSize = 14.sp)
-            }
+        TextButton(onClick = onBrowse, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 0.dp, vertical = 5.dp)) {
+            Text("Choose a different folder", color = Color(0xFFB7AEFF), fontSize = 12.sp)
         }
-        Text("Folder picker preview · real Android storage access is not wired yet.", color = TextMuted, fontSize = 11.sp, modifier = Modifier.padding(start = 12.dp, top = 8.dp))
-        TextButton(onClick = onCancel, modifier = Modifier.align(Alignment.End)) { Text("Cancel", color = TextMuted) }
+        Text(
+            "Use the Android system picker to select or create the workspace folder. Access is limited to that folder.",
+            color = TextMuted,
+            fontSize = 12.sp,
+            lineHeight = 17.sp,
+        )
+        if (pickerError != null) {
+            Text(pickerError, color = Color(0xFFFF8A80), fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.padding(top = 9.dp))
+        }
+        Spacer(Modifier.height(18.dp))
+        Button(
+            onClick = { onCreate(name) },
+            enabled = selectedFolderLabel != null,
+            modifier = Modifier.fillMaxWidth().height(50.dp),
+            shape = RoundedCornerShape(15.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = Accent),
+        ) { Text(if (quickStart) "Start quick session" else "Create project", color = Color.White, fontWeight = FontWeight.SemiBold) }
+        TextButton(onClick = onClose, modifier = Modifier.align(Alignment.CenterHorizontally)) { Text("Cancel", color = TextMuted) }
     }
 }
 

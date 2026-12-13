@@ -26,6 +26,10 @@ The app keeps the final package ID, `com.onelitonbd.protask`. For this initial p
 
 Download the APK from the GitHub **Releases** page (prerelease) or from the completed workflow's **Artifacts** section. On Android, allow installation from the source you downloaded it from. Check the signing note above before expecting a later build to update it in place.
 
+## Project plan
+
+See [`docs/PROJECT_PLAN.md`](docs/PROJECT_PLAN.md) for the phased roadmap, Ubuntu/PRoot architecture, persistence model, security boundaries, and acceptance criteria.
+
 ## Project layout
 
 ```text
