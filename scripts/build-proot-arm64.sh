@@ -69,8 +69,7 @@ ANSWERS
 )
 TALLOC_BUILD="$TALLOC_DIR/bin/default"
 mkdir -p "$WORK_DIR/out/talloc"
-TALLOC_OBJECTS=$(find "$TALLOC_BUILD" -type f \
-  \( -name 'talloc.c*.o' -o -name 'talloc.o' -o -name 'replace.empty.c*.o' \) -print)
+TALLOC_OBJECTS=$(find "$TALLOC_BUILD" -type f -name '*.o' -print)
 test -n "$TALLOC_OBJECTS"
 # shellcheck disable=SC2086
 "$AR" rcs "$WORK_DIR/out/talloc/libtalloc.a" $TALLOC_OBJECTS
