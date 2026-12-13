@@ -68,29 +68,8 @@ ANSWERS
   make -j2
 )
 TALLOC_BUILD="$TALLOC_DIR/bin/default"
-TALLOC_OBJECT=$(python3 - "$TALLOC_BUILD/compile_commands.json" "$TALLOC_DIR/talloc.c" <<'PY'
-import json, pathlib, shlex, sys
-compile_db = pathlib.Path(sys.argv[1])
-source_name = pathlib.Path(sys.argv[2]).name
-for entry in json.loads(compile_db.read_text()):
-    if pathlib.Path(entry["file"]).name != source_name:
-        continue
-    directory = pathlib.Path(entry["directory"])
-    args = entry.get("arguments") or shlex.split(entry.get("command", ""))
-    output = entry.get("output")
-    if not output and "-o" in args:
-        output = args[args.index("-o") + 1]
-    if not output:
-        continue
-    output_path = pathlib.Path(output)
-    if not output_path.is_absolute():
-        output_path = pathlib.Path(entry["directory"]) / output_path
-    print(output_path)
-    break
-else:
-    raise SystemExit("Waf compile database has no object for talloc.c")
-PY
-)
+TALLOC_OBJECT=$(find "$TALLOC_BUILD" -type f \
+  \( -name 'talloc.c*.o' -o -name 'talloc.o' \) -print -quit)
 test -s "$TALLOC_OBJECT"
 "$AR" rcs "$WORK_DIR/out/talloc/libtalloc.a" "$TALLOC_OBJECT"
 mkdir -p "$WORK_DIR/out/talloc/include"
