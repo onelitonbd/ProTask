@@ -83,7 +83,7 @@ class WorkspaceGitService(context: Context) {
                 if (remaining > 0) output.write(bytes, offset, length.coerceAtMost(remaining))
             }
         }
-        git.diff().setOutputStream(boundedOutput).setContextLines(3).setDetectRenames(true).call()
+        git.diff().setOutputStream(boundedOutput).setContextLines(3).call()
         val diff = output.toString(Charsets.UTF_8.name()).take(MAX_DIFF_CHARS)
         return GitSnapshot(true, rows, diff, if (status.conflicting.isNotEmpty()) "Resolve Git conflicts before committing." else null)
     }
