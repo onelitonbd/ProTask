@@ -24,11 +24,11 @@ ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018" scripts/build-proot-arm64.sh
 
 ## Versioned prototype APKs
 
-Every push to a branch and every manual workflow run invokes `.github/workflows/android-apk.yml`. It builds the arm64 PRoot component from pinned upstream sources, runs Gradle lint/unit tests, verifies the APK, uploads a version-named Actions artifact, and publishes a versioned GitHub **prerelease** with the matching PRoot source bundle. If all stable-signing secrets are configured, the workflow also creates and publishes a release-signed APK. Otherwise it deliberately labels the runner-debug-signed test APK as unsuitable for reliable in-place updates.
+Every push to a branch and every manual workflow run invokes `.github/workflows/android-apk.yml`. It builds the arm64 PRoot component from pinned upstream sources, runs Gradle lint/unit tests, verifies the APK, and uploads a version-named Actions artifact. A versioned GitHub **prerelease** is published only when all stable-signing secrets are configured, and includes the matching PRoot source bundle. Without those secrets, CI produces only a clearly labelled runner-debug-signed test artifact; it is not published as a release because its signing identity cannot guarantee updates.
 
 The app ID remains `com.onelitonbd.protask`. Stable updates require a persistent signing key; the repository contains no private key. See [`docs/RELEASE_SIGNING.md`](docs/RELEASE_SIGNING.md) for the secure GitHub-secret setup. Never commit or send the keystore or its passwords in chat.
 
-Download the APK from the GitHub **Releases** page (prerelease) or from the completed workflow's **Artifacts** section. On Android, allow installation from the source you downloaded it from. Device/runtime acceptance tests remain scheduled after implementation, as requested.
+For a stable release, download the APK from the GitHub **Releases** page (prerelease). Debug-signed test builds, when signing secrets are absent, are available only from the completed workflow's **Artifacts** section and may not update any installed build. On Android, allow installation from the source you downloaded it from. Device/runtime acceptance tests remain scheduled after implementation, as requested.
 
 ## Project plan
 

@@ -1,6 +1,6 @@
 # Stable Android signing setup
 
-The release workflow prefers a stable release APK only when all four repository secrets are present. Otherwise it deliberately publishes a runner-debug-signed test APK, which may not install over a previous build.
+The workflow publishes a GitHub prerelease only when all four repository secrets are present. Without them, it uploads a runner-debug-signed test APK only as a short-lived Actions artifact; it does not publish that unstable signing identity as a release.
 
 ## Create and protect a release key
 

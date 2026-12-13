@@ -172,6 +172,7 @@ jobs:
           retention-days: 90
 
       - name: Publish GitHub prerelease
+        if: steps.signing.outputs.enabled == 'true'
         uses: softprops/action-gh-release@v2
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
