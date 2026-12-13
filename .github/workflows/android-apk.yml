@@ -59,9 +59,10 @@ jobs:
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
             python3 - "$RUNNER_TEMP/proot-build.log" <<'PY'
-          import pathlib, sys
+          import pathlib, re, sys
           lines = pathlib.Path(sys.argv[1]).read_text(errors="replace").splitlines()
-          for line in lines[-12:]:
+          diagnostics = [line for line in lines if re.search(r"llvm-ar|(^|\\s)ar:|error:|invalid|not an object|cannot create|permission denied", line, re.I)]
+          for line in diagnostics[-8:] + lines[-4:]:
               escaped = line.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
               print("::error title=PRoot native build diagnostic::" + escaped)
           PY
