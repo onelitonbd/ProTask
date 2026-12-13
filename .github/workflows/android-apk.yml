@@ -68,9 +68,10 @@ jobs:
         shell: bash
         run: |
           python3 - "$RUNNER_TEMP/gradle-build.log" <<'PY'
-          import os, pathlib, sys
-          lines = pathlib.Path(sys.argv[1]).read_text(errors="replace").splitlines()[-55:]
-          details = "\n".join(lines)
+          import os, pathlib, re, sys
+          lines = pathlib.Path(sys.argv[1]).read_text(errors="replace").splitlines()
+          relevant = [line for line in lines if re.search(r"FAILURE:|What went wrong:|Execution failed for task|e: file://|error:|Unresolved reference|Could not resolve|Could not find|Caused by:", line, re.I)]
+          details = "\n".join((relevant[-30:] + ["--- end of log ---"] + lines[-8:])[-38:])
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
               out.write("## Gradle build failure details\n\n```text\n" + details + "\n```\n")
           escaped = details.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
