@@ -68,6 +68,7 @@ ANSWERS
   make -j2
 )
 TALLOC_BUILD="$TALLOC_DIR/bin/default"
+mkdir -p "$WORK_DIR/out/talloc"
 TALLOC_OBJECT=$(find "$TALLOC_BUILD" -type f \
   \( -name 'talloc.c*.o' -o -name 'talloc.o' \) -print -quit)
 test -s "$TALLOC_OBJECT"
