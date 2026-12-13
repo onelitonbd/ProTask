@@ -31,8 +31,8 @@ printf '%s  %s\n' "$TALLOC_SHA256" "$WORK_DIR/talloc.tar.gz" | sha256sum --check
 mkdir -p "$WORK_DIR/src/talloc"
 tar -xzf "$WORK_DIR/talloc.tar.gz" --strip-components=1 -C "$WORK_DIR/src/talloc"
 
-# Build talloc with its documented cross answers, then link the archive statically
-# into PRoot so Android's native-library search path never leaks into Ubuntu.
+# Run talloc's configure checks, then build its single implementation unit as a
+# static archive. Linking statically avoids leaking Android library paths into Ubuntu.
 TALLOC_DIR="$WORK_DIR/src/talloc"
 cat > "$TALLOC_DIR/cross-answers.txt" <<'ANSWERS'
 Checking uname sysname type: "Linux"
@@ -65,10 +65,11 @@ ANSWERS
   cd "$TALLOC_DIR"
   CC="$CC" AR="$AR" ./configure --prefix="$WORK_DIR/out/talloc" \
     --disable-rpath --disable-python --cross-compile --cross-answers=cross-answers.txt
-  make -j2
 )
 TALLOC_BUILD="$TALLOC_DIR/bin/default"
-"$AR" rcs "$WORK_DIR/out/talloc/libtalloc.a" "$TALLOC_BUILD"/talloc*.o
+"$CC" -fPIC -O2 -DHAVE_CONFIG_H -I"$TALLOC_BUILD" -I"$TALLOC_DIR" \
+  -c "$TALLOC_DIR/talloc.c" -o "$WORK_DIR/out/talloc/talloc.o"
+"$AR" rcs "$WORK_DIR/out/talloc/libtalloc.a" "$WORK_DIR/out/talloc/talloc.o"
 mkdir -p "$WORK_DIR/out/talloc/include"
 cp "$TALLOC_DIR"/talloc.h "$WORK_DIR/out/talloc/include/"
 
