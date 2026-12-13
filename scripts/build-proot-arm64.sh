@@ -71,16 +71,17 @@ TALLOC_BUILD="$TALLOC_DIR/bin/default"
 TALLOC_OBJECT=$(python3 - "$TALLOC_BUILD/compile_commands.json" "$TALLOC_DIR/talloc.c" <<'PY'
 import json, pathlib, shlex, sys
 compile_db = pathlib.Path(sys.argv[1])
-source = pathlib.Path(sys.argv[2]).resolve()
+source_name = pathlib.Path(sys.argv[2]).name
 for entry in json.loads(compile_db.read_text()):
-    directory = pathlib.Path(entry["directory"])
-    file_path = pathlib.Path(entry["file"])
-    if not file_path.is_absolute():
-        file_path = directory / file_path
-    if file_path.resolve() != source:
+    if pathlib.Path(entry["file"]).name != source_name:
         continue
-    args = entry.get("arguments") or shlex.split(entry["command"])
-    output = args[args.index("-o") + 1]
+    directory = pathlib.Path(entry["directory"])
+    args = entry.get("arguments") or shlex.split(entry.get("command", ""))
+    output = entry.get("output")
+    if not output and "-o" in args:
+        output = args[args.index("-o") + 1]
+    if not output:
+        continue
     output_path = pathlib.Path(output)
     if not output_path.is_absolute():
         output_path = pathlib.Path(entry["directory"]) / output_path
