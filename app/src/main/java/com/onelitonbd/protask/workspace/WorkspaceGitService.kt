@@ -4,12 +4,11 @@ import android.content.Context
 import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
 import org.eclipse.jgit.api.Git
-import org.eclipse.jgit.diff.DiffFormatter
-import org.eclipse.jgit.diff.RawTextComparator
 import org.eclipse.jgit.lib.Repository
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.OutputStream
 import java.security.MessageDigest
 
 /** Runs offline Git operations against a bounded private mirror; commits are copied back transactionally. */
@@ -74,12 +73,17 @@ class WorkspaceGitService(context: Context) {
             status.conflicting.forEach { add(GitFileChange(it, "Conflict")) }
         }.distinctBy { it.path }.sortedBy { it.path }.take(MAX_STATUS_ENTRIES)
         val output = ByteArrayOutputStream()
-        DiffFormatter(output).use { formatter ->
-            formatter.setRepository(git.repository)
-            formatter.setDiffComparator(RawTextComparator.DEFAULT)
-            formatter.setDetectRenames(true)
-            formatter.scan().take(MAX_DIFF_FILES).forEach { entry -> formatter.format(entry) }
+        val boundedOutput = object : OutputStream() {
+            override fun write(value: Int) {
+                if (output.size() < MAX_DIFF_BYTES) output.write(value)
+            }
+
+            override fun write(bytes: ByteArray, offset: Int, length: Int) {
+                val remaining = (MAX_DIFF_BYTES - output.size()).coerceAtLeast(0)
+                if (remaining > 0) output.write(bytes, offset, length.coerceAtMost(remaining))
+            }
         }
+        git.diff().setOutputStream(boundedOutput).setContextLines(3).setDetectRenames(true).call()
         val diff = output.toString(Charsets.UTF_8.name()).take(MAX_DIFF_CHARS)
         return GitSnapshot(true, rows, diff, if (status.conflicting.isNotEmpty()) "Resolve Git conflicts before committing." else null)
     }
@@ -276,7 +280,7 @@ class WorkspaceGitService(context: Context) {
         private const val MAX_FILE_BYTES = 20L * 1024 * 1024
         private const val MAX_TOTAL_BYTES = 150L * 1024 * 1024
         private const val MAX_STATUS_ENTRIES = 300
-        private const val MAX_DIFF_FILES = 100
         private const val MAX_DIFF_CHARS = 100_000
+        private const val MAX_DIFF_BYTES = MAX_DIFF_CHARS * 4
     }
 }

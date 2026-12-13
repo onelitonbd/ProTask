@@ -586,9 +586,17 @@ activeConversation = Conversation(title = text.take(80), preview = "now")
                                     undoEdit = editJournal.latest(project.id)
                                     activeConversation = conversation
                                     sentMessages.clear()
-                                    sentMessages.addAll(conversationStore.messages(conversation.id))
+                                    val restoredMessages = conversationStore.messages(conversation.id)
+                                    sentMessages.addAll(restoredMessages)
+                                    val completedToolIds = restoredMessages.filter { it.role == "tool" }.mapNotNull { it.toolCallId }.toSet()
+                                    val interruptedCalls = restoredMessages.flatMap { it.toolCalls.orEmpty() }
+                                        .filter { it.id !in completedToolIds }
+                                    interruptedCalls.forEach { call ->
+                                        sentMessages.add(ChatMessage("tool", "Agent task was interrupted before its result was saved. Inspect the workspace and Undo panel before continuing.", call.id, call.name))
+                                    }
                                     chatError = null
                                     page = Page.CHAT
+                                    if (interruptedCalls.isNotEmpty()) persistActiveConversation()
                                 },
                             )
                         }
