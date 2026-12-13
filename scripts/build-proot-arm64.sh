@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Reproducibly build the standalone PRoot/Talloc component for arm64-v8a.
 # Sources are fetched at pinned versions and are included in the release source archive.
-set -euo pipefail
+set -eEuo pipefail
+trap 'status=$?; echo "::error title=PRoot build stopped::line ${LINENO}: ${BASH_COMMAND} (exit ${status})"' ERR
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WORK_DIR="${RUNNER_TEMP:-$ROOT_DIR/build}/proot-component"
