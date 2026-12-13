@@ -65,7 +65,7 @@ class ConversationStore(context: Context) {
         val imported = decode(JSONObject(json))
         val combined = if (!merge) imported else {
             val byId = (cached.conversations + imported.conversations).associateBy { it.id }
-            Snapshot(byId.values.takeLast(MAX_CONVERSATIONS), cached.instructions + imported.instructions)
+            Snapshot(byId.values.toList().takeLast(MAX_CONVERSATIONS), cached.instructions + imported.instructions)
         }
         persist(combined)
     }

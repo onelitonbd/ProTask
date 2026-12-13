@@ -189,7 +189,7 @@ private fun InfoCard(modifier: Modifier = Modifier, content: @Composable () -> U
     )
 }
 
-private fun formatBytes(bytes: Long): String = when {
+internal fun formatBytes(bytes: Long): String = when {
     bytes >= 1024L * 1024 * 1024 -> "%.1f GB".format(bytes / (1024.0 * 1024 * 1024))
     bytes >= 1024L * 1024 -> "%.0f MB".format(bytes / (1024.0 * 1024))
     else -> "$bytes bytes"

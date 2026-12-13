@@ -80,7 +80,7 @@ class OpenAiCompatibleClient {
             .put("tools", definitions)
             .put("tool_choice", "auto")
         val connection = open(config, "/chat/completions", "POST").apply { doOutput = true }
-        try {
+        return try {
             connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
             checkResponse(connection)
             val message = JSONObject(readBounded(connection, MAX_RESPONSE_CHARS)).getJSONArray("choices").getJSONObject(0).getJSONObject("message")

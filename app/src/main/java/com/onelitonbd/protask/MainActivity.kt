@@ -66,6 +66,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -112,6 +113,7 @@ import kotlinx.coroutines.withContext
 import com.onelitonbd.protask.sandbox.PRootSandboxManager
 import com.onelitonbd.protask.sandbox.SandboxSettingsSheet
 import com.onelitonbd.protask.sandbox.UbuntuInstallWorker
+import com.onelitonbd.protask.sandbox.formatBytes
 import kotlinx.coroutines.launch
 
 private val AppBg = Color(0xFF0D0D0F)
