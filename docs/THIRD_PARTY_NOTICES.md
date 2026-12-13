@@ -11,7 +11,7 @@
 
 - Upstream: [Samba talloc](https://www.samba.org/ftp/talloc/)
 - Version: `2.5.0`, pinned source archive SHA-256 `912afa237510ae542a7733998eb18a12bcda35ab6729c8e2ddb43e8d0ebab007`
-- License: GNU General Public License, version 3 or (at the licensee's option) any later version.
+- License: GNU Lesser General Public License, version 3 or (at the licensee's option) any later version.
 
 Every APK release that contains these components includes `proot-component-source.tar.gz`, containing the exact upstream source trees, license texts, and the build script used for that release. The app package also includes the PRoot and Talloc license texts under `assets/third-party/`. If either source or notice artifact is missing, do not distribute the APK.
 

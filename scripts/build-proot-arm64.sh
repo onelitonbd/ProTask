@@ -69,10 +69,11 @@ ANSWERS
 )
 TALLOC_BUILD="$TALLOC_DIR/bin/default"
 mkdir -p "$WORK_DIR/out/talloc"
-TALLOC_OBJECT=$(find "$TALLOC_BUILD" -type f \
-  \( -name 'talloc.c*.o' -o -name 'talloc.o' \) -print -quit)
-test -s "$TALLOC_OBJECT"
-"$AR" rcs "$WORK_DIR/out/talloc/libtalloc.a" "$TALLOC_OBJECT"
+TALLOC_OBJECTS=$(find "$TALLOC_BUILD" -type f \
+  \( -name 'talloc.c*.o' -o -name 'talloc.o' -o -name 'replace.empty.c*.o' \) -print)
+test -n "$TALLOC_OBJECTS"
+# shellcheck disable=SC2086
+"$AR" rcs "$WORK_DIR/out/talloc/libtalloc.a" $TALLOC_OBJECTS
 mkdir -p "$WORK_DIR/out/talloc/include"
 cp "$TALLOC_DIR"/talloc.h "$WORK_DIR/out/talloc/include/"
 
@@ -109,7 +110,7 @@ cp -a "$WORK_DIR/src/talloc" "$SOURCE_DIR/talloc"
 cp "$ROOT_DIR/scripts/build-proot-arm64.sh" "$SOURCE_DIR/"
 cat > "$SOURCE_DIR/BUILD-VERSIONS.txt" <<VERSIONS
 PRoot: $PROOT_TAG ($PROOT_COMMIT), GPL-2.0-or-later
-Talloc: $TALLOC_VERSION (SHA-256 $TALLOC_SHA256), GPL-3.0-or-later
+Talloc: $TALLOC_VERSION (SHA-256 $TALLOC_SHA256), LGPL-3.0-or-later
 Target: Android arm64-v8a, min API 26
 The PRoot binary is built from these sources and the build script in this archive.
 VERSIONS
@@ -117,5 +118,5 @@ mkdir -p "$ROOT_DIR/build"
 tar -czf "$ROOT_DIR/build/proot-component-source.tar.gz" -C "$WORK_DIR" proot-component-source
 mkdir -p "$ROOT_DIR/app/src/main/assets/third-party"
 cp "$WORK_DIR/src/proot/COPYING" "$ROOT_DIR/app/src/main/assets/third-party/PRoot-COPYING"
-cp "$WORK_DIR/src/talloc/COPYING" "$ROOT_DIR/app/src/main/assets/third-party/TALLOC-COPYING"
+cp "$WORK_DIR/src/talloc/LICENSE" "$ROOT_DIR/app/src/main/assets/third-party/TALLOC-LICENSE"
 echo "Built PRoot arm64 component and corresponding source archive."
