@@ -31,8 +31,8 @@ printf '%s  %s\n' "$TALLOC_SHA256" "$WORK_DIR/talloc.tar.gz" | sha256sum --check
 mkdir -p "$WORK_DIR/src/talloc"
 tar -xzf "$WORK_DIR/talloc.tar.gz" --strip-components=1 -C "$WORK_DIR/src/talloc"
 
-# Run talloc's configure checks, then build its single implementation unit as a
-# static archive. Linking statically avoids leaking Android library paths into Ubuntu.
+# Build talloc with its documented cross answers and archive the exact object
+# Waf compiled for the shared library. Static linking keeps Android paths out of Ubuntu.
 TALLOC_DIR="$WORK_DIR/src/talloc"
 cat > "$TALLOC_DIR/cross-answers.txt" <<'ANSWERS'
 Checking uname sysname type: "Linux"
@@ -65,11 +65,33 @@ ANSWERS
   cd "$TALLOC_DIR"
   CC="$CC" AR="$AR" ./configure --prefix="$WORK_DIR/out/talloc" \
     --disable-rpath --disable-python --cross-compile --cross-answers=cross-answers.txt
+  make -j2
 )
 TALLOC_BUILD="$TALLOC_DIR/bin/default"
-"$CC" -fPIC -O2 -DHAVE_CONFIG_H -I"$TALLOC_BUILD" -I"$TALLOC_DIR" \
-  -c "$TALLOC_DIR/talloc.c" -o "$WORK_DIR/out/talloc/talloc.o"
-"$AR" rcs "$WORK_DIR/out/talloc/libtalloc.a" "$WORK_DIR/out/talloc/talloc.o"
+TALLOC_OBJECT=$(python3 - "$TALLOC_BUILD/compile_commands.json" "$TALLOC_DIR/talloc.c" <<'PY'
+import json, pathlib, shlex, sys
+compile_db = pathlib.Path(sys.argv[1])
+source = pathlib.Path(sys.argv[2]).resolve()
+for entry in json.loads(compile_db.read_text()):
+    directory = pathlib.Path(entry["directory"])
+    file_path = pathlib.Path(entry["file"])
+    if not file_path.is_absolute():
+        file_path = directory / file_path
+    if file_path.resolve() != source:
+        continue
+    args = entry.get("arguments") or shlex.split(entry["command"])
+    output = args[args.index("-o") + 1]
+    output_path = pathlib.Path(output)
+    if not output_path.is_absolute():
+        output_path = pathlib.Path(entry["directory"]) / output_path
+    print(output_path)
+    break
+else:
+    raise SystemExit("Waf compile database has no object for talloc.c")
+PY
+)
+test -s "$TALLOC_OBJECT"
+"$AR" rcs "$WORK_DIR/out/talloc/libtalloc.a" "$TALLOC_OBJECT"
 mkdir -p "$WORK_DIR/out/talloc/include"
 cp "$TALLOC_DIR"/talloc.h "$WORK_DIR/out/talloc/include/"
 
