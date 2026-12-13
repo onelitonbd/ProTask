@@ -7,8 +7,10 @@ ProTask is an Android-first coding-agent prototype inspired by the attached Anti
 - Native Android app using **Kotlin + Jetpack Compose**.
 - Projects and workspace metadata persist locally; projects use Android's Storage Access Framework with a retained folder grant.
 - A bounded workspace bridge supports workspace-relative file listing and UTF-8 reads/writes; path traversal is rejected.
-- The Ubuntu/PRoot Local Sandbox flow is under active development. Ubuntu is not bundled in the APK and installs only after the user requests it on a supported ARM64 device.
-- The provider form does **not** persist API keys or send model requests yet. Arbitrary shell execution, workspace mirroring into Ubuntu, approval-gated agent edits, and persistent conversations remain later milestones.
+- Ubuntu/PRoot is optional and user-installed on supported ARM64 devices. Its resettable root filesystem is separate from the selected SAF project folder; the app does not mount the workspace into Ubuntu or expose arbitrary shell execution.
+- OpenAI-compatible BYOK settings are encrypted with an Android Keystore key. Model discovery, connection tests, streamed chat responses, cancellation, and sanitized errors run directly between the app and the provider.
+- The bounded workspace agent can list/read/search selected project files and propose one file replacement at a time. Every write needs explicit approval, is conflict-checked, and can be undone while the reviewed content remains unchanged.
+- Conversations and project instructions persist locally. The file browser/editor uses conflict-aware writes; offline Git status, diff and commit run through a size-limited private mirror. Portable backups include project files (within strict limits), metadata, instructions and history; they exclude provider secrets, `.git` internals and generated dependency/build folders and never overwrite existing files on restore.
 - Stable package ID: `com.onelitonbd.protask`. Keep it unchanged after users install the first build.
 
 ## Build locally
@@ -22,11 +24,11 @@ ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018" scripts/build-proot-arm64.sh
 
 ## Versioned prototype APKs
 
-Every push to a branch and every manual workflow run invokes `.github/workflows/android-apk.yml`. It builds the arm64 PRoot component from pinned upstream sources, builds and tests the debug app, increments `versionCode` on every run, verifies the APK, uploads a version-named Actions artifact, and publishes a versioned GitHub **prerelease** with the corresponding GPL source bundle. No provider API keys or signing secrets are required for this prototype build.
+Every push to a branch and every manual workflow run invokes `.github/workflows/android-apk.yml`. It builds the arm64 PRoot component from pinned upstream sources, runs Gradle lint/unit tests, verifies the APK, uploads a version-named Actions artifact, and publishes a versioned GitHub **prerelease** with the matching PRoot source bundle. If all stable-signing secrets are configured, the workflow also creates and publishes a release-signed APK. Otherwise it deliberately labels the runner-debug-signed test APK as unsuitable for reliable in-place updates.
 
-The app keeps the final package ID, `com.onelitonbd.protask`. For this initial prototype, GitHub Actions uses its runner-generated Android debug signing key. That makes the APK installable for testing, but the key may change between runners. Android requires the same signing key for in-place updates, so later builds may require uninstall/reinstall unless we switch to a persistent release key. A stable production/update channel will need a privately stored signing key; do not commit one to the repository.
+The app ID remains `com.onelitonbd.protask`. Stable updates require a persistent signing key; the repository contains no private key. See [`docs/RELEASE_SIGNING.md`](docs/RELEASE_SIGNING.md) for the secure GitHub-secret setup. Never commit or send the keystore or its passwords in chat.
 
-Download the APK from the GitHub **Releases** page (prerelease) or from the completed workflow's **Artifacts** section. On Android, allow installation from the source you downloaded it from. Check the signing note above before expecting a later build to update it in place.
+Download the APK from the GitHub **Releases** page (prerelease) or from the completed workflow's **Artifacts** section. On Android, allow installation from the source you downloaded it from. Device/runtime acceptance tests remain scheduled after implementation, as requested.
 
 ## Project plan
 

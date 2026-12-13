@@ -96,7 +96,7 @@ class WorkspaceGitService(context: Context) {
             directory.listFiles().forEach { child ->
                 val name = child.name ?: return@forEach
                 require(name !in setOf(".", "..") && '/' !in name && '\\' !in name && '\u0000' !in name) { "Workspace contains an invalid filename." }
-                if (name.startsWith(".protask-tmp-") || name.startsWith(".protask-backup-")) return@forEach
+                if (name.startsWith(".protask-")) return@forEach
                 val path = if (parent.isEmpty()) name else "$parent/$name"
                 if (child.isDirectory) {
                     require(files.size < MAX_FILES) { "Git mirror exceeds the 5,000-file limit." }

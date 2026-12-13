@@ -1,6 +1,6 @@
 # ProTask — Android Coding Agent Project Plan
 
-**Status:** Prototype 0.1 and persistent-workspace Milestone 1 are complete. Milestone 2 (optional ARM64 Ubuntu/PRoot sandbox) is in progress; later milestones remain sequenced behind its tests.
+**Status:** Milestones 0–6 are implemented in the current branch. GitHub Actions has built and tested the M2 baseline; the remaining integrated/device acceptance and provider/Git runtime checks are intentionally deferred until the user tests the finished prototype. Stable update signing is configured in CI but still needs the owner's protected Android keystore secrets before releases can be update-stable.
 
 ## 1. Product goal
 
@@ -30,7 +30,7 @@ Jetpack Compose UI
           │
           ▼
 App services / repositories
-  ├── Room: conversations, messages, task events
+  ├── Atomic local history store: conversations, messages, task events, project instructions
   ├── Android Keystore + encrypted settings: provider credentials
   ├── WorkspaceRepository: selected SAF tree and project metadata
   └── AgentRuntime: model loop, permission gate, bounded tools
@@ -69,7 +69,7 @@ Keep the UI, agent loop, workspace policy, and sandbox implementation behind sep
 
 **Done when:** a user can select a folder, create/reopen a project, and verify project files remain after closing/reopening ProTask; tests prove a workspace-relative operation cannot escape the selected workspace. No shell execution yet.
 
-### Milestone 2 — Optional local Ubuntu sandbox (in progress)
+### Milestone 2 — Optional local Ubuntu sandbox (implemented; device acceptance deferred)
 
 - Add `SandboxManager` interface and a PRoot implementation for supported ARM64 Android devices.
 - Build PRoot/Talloc from pinned upstream sources in CI; distribute their corresponding source and license notices with every APK that contains the GPL component.
@@ -81,38 +81,42 @@ Keep the UI, agent loop, workspace policy, and sandbox implementation behind sep
 
 **Done when:** Ubuntu installs on demand, runs a harmless fixed smoke-test command, survives app updates/restarts, and resetting the distro leaves the user's project files intact. The install size and PRoot limitations are visible in the UI. The SAF workspace stays outside the rootfs and is not bind-mounted into Ubuntu until M4's crash-safe mirror/conflict tests pass.
 
-### Milestone 3 — BYOK provider connectivity
+### Milestone 3 — BYOK provider connectivity (implemented; runtime test deferred)
 
-- Implement provider records for protocol, Base URL, key, and model ID; add connection test and model discovery where supported.
-- Store credentials encrypted with Android Keystore; redact secrets from logs, crash reports, exports, and shell/tool output.
-- Add streaming responses, cancellation, timeout, and clear provider errors. Do not require a ProTask-hosted model subscription.
+- Implement OpenAI Chat Completions-compatible provider settings for Base URL, key, and model ID, with `/models` discovery and a connection test.
+- Encrypt the complete provider record with AES-GCM under an Android Keystore key. Keep secrets out of project/history backup and never pass them to Ubuntu or workspace tools.
+- Require HTTPS, reject credential/query/fragment URL components, disable redirects to avoid forwarding authorization headers, use bounded prompts/responses and timeouts, and avoid displaying untrusted provider error bodies.
+- Stream assistant text, support cancellation, and send requests directly from the device to the configured provider. ProTask does not host a model relay or subscription.
 
 **Done when:** a user can configure a compatible endpoint, verify it, select a model, and see streamed output without sending credentials to ProTask servers.
 
-### Milestone 4 — Bounded agent tools and approvals
+### Milestone 4 — Bounded agent tools and approvals (implemented; abuse/runtime tests deferred)
 
-- Start with read-only tools: list files, read file, search within workspace.
-- Add plan → approve → write flow, patch/diff review, and undo/checkpoint.
-- Add sandbox command execution only after Ubuntu, workspace mapping, permission UI, and output limits pass tests. Require per-command or policy-based approval; make network-enabled commands explicit.
-- Display tool-call timeline, changed-file count, output/artifacts, and stop/cancel control.
+- OpenAI-compatible tool calls can list files, read text files, and search a bounded portion of the selected SAF workspace (file, entry, result, byte, and path limits).
+- The model can propose one full-file replacement at a time. The user sees a before/after review card and must approve; conditional writes reject stale edits. Approved edits have an app-private undo journal and are reversible only if the file still matches the applied version.
+- Tool execution uses only the selected project tree. No arbitrary shell, terminal, Android storage, or Ubuntu access is exposed. Workspace mapping into Ubuntu is intentionally still withheld until the mirror/sync contract has been exercised on devices.
+- Tool calls are capped per agent turn; output errors, stop/cancel, and provider timeouts are surfaced in the chat.
 
 **Done when:** tests confirm tools cannot read/write outside the workspace via `..`, absolute paths, malformed URIs, or symlink-like provider entries; denied actions make no changes; accepted edits are reviewable and reversible.
 
-### Milestone 5 — Project workflow
+### Milestone 5 — Project workflow (implemented; device and repository interoperability deferred)
 
-- Persist conversations and project instructions; add file browser/editor, Git status/diff, and basic commit flow.
-- Add background tasks only with visible state, cancellation, and recovery after process death.
-- Add portable workspace/history backup and restore; exclude API keys by default.
+- Persist conversations/tool history and project instructions in an app-private AtomicFile store; provider keys are in a separate Keystore-encrypted vault.
+- Add a SAF file browser and bounded text editor with staged writes and optimistic conflict checks.
+- Add offline Git status/diff and local commit through Eclipse JGit in a private mirror. Before synchronizing `.git` metadata, revalidate project and Git state; changes are size-bounded, transactionally staged, and synced without network access. Push/fetch and terminal commands remain disabled.
+- Export/restore project source, metadata, conversations, and instructions through user-selected JSON backup. Backups are bounded (12 MB project file payload / 30 MB JSON), exclude `.git`, generated build/dependency directories, and provider secrets, and restore skips existing files rather than overwriting them.
+- No background agent tasks are currently scheduled; foreground work can be stopped. Ubuntu install remains WorkManager-managed with visible progress and cancellation.
 
 **Done when:** user can reopen a project, inspect an agent patch, restore a backup, and confirm Ubuntu reset does not affect their files or conversations export.
 
-### Milestone 6 — Stable release and updates
+### Milestone 6 — Stable release and updates (CI path implemented; release key setup remains owner-controlled)
 
-- Decide distribution targets (GitHub/F-Droid/Google Play) and which flavors may include PRoot/native binaries. Verify each store's current policies before release.
-- Establish one persistent app-signing key and protect it in GitHub Actions secrets; never commit it. Keep `applicationId` stable and monotonically increase `versionCode`.
-- Add release notes, checksums, backup/restore guidance, tested device matrix, and migration tests.
+- GitHub prereleases remain the initial distribution target; store policy review is still required before Play/F-Droid distribution.
+- CI supports a persistent release keystore from four repository secrets, creates a release-signed APK when configured, verifies its signature, and keeps a clearly labelled debug-signed test artifact fallback. No key is committed or generated by the agent.
+- Keep `applicationId` stable and monotonically increase `versionCode`; document key creation, backup, and secret setup in `docs/RELEASE_SIGNING.md`.
+- Add release checksum and backup instructions; device matrix and migration tests are deliberately deferred to the user's later testing phase.
 
-**Done when:** a signed update installs over the previous release without uninstalling and preserves the user's workspace/history. The current prototype uses a runner-generated debug key, so it is not yet the stable update channel.
+**Done when:** the owner configures and safely backs up one persistent key, then verifies the signed update installs over an earlier APK and preserves workspace/history. Until repository secrets are set, published debug APKs are not a stable update channel.
 
 ## 5. Security and resource guardrails
 
@@ -124,4 +128,4 @@ Keep the UI, agent loop, workspace policy, and sandbox implementation behind sep
 
 ## 6. Current task
 
-Implement and validate **Milestone 2**: optional ARM64 Ubuntu installation via a separately built PRoot component, safe staging/extraction, storage/progress/retry/reset controls, and a fixed smoke test. Do not expose arbitrary shell commands or mount the SAF workspace until the later approval-gated tools and crash-safe workspace mirror are ready. The next milestone after M2 is encrypted BYOK provider connectivity (M3).
+Implement the remaining roadmap sequentially through **Milestone 6**, then stop for the owner's integrated/device testing pass. Current code includes the optional Ubuntu PRoot sandbox, direct BYOK provider connectivity, approval-gated bounded workspace tools, persistent conversation/project workflow, offline Git/backup functions, and a configurable stable-signing release path. Device/runtime acceptance, provider interoperability, SAF/Git provider compatibility, and signing-key setup remain to be exercised by the user; do not claim they have passed.

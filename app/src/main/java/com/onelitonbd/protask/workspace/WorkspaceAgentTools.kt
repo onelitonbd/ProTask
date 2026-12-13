@@ -31,7 +31,7 @@ class WorkspaceAgentTools(private val bridge: WorkspaceBridge) {
     }
 
     private fun listFiles(path: String): String {
-        val entries = bridge.list(path).take(MAX_LIST_ENTRIES)
+        val entries = bridge.list(path).filterNot { it.name.startsWith(".protask-") }.take(MAX_LIST_ENTRIES)
         return if (entries.isEmpty()) "No files found." else entries.joinToString("\n") {
             "${if (it.isDirectory) "DIR " else "FILE"} ${it.name}${it.sizeBytes?.let { size -> " ($size bytes)" } ?: ""}"
         }

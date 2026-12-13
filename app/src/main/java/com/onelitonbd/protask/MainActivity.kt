@@ -228,7 +228,7 @@ private fun ProTaskApp() {
     var registryError by rememberSaveable { mutableStateOf<String?>(null) }
     var reconnectProjectId by remember { mutableStateOf<String?>(null) }
     val sentMessages = remember { mutableStateListOf<ChatMessage>() }
-    val portableBackup = remember(repository, conversationStore) { PortableBackupManager(repository, conversationStore) }
+    val portableBackup = remember(context, repository, conversationStore) { PortableBackupManager(context, repository, conversationStore) }
     var backupStatus by rememberSaveable { mutableStateOf<String?>(null) }
 
     val exportBackup = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
@@ -253,21 +253,24 @@ private fun ProTaskApp() {
                         while (true) {
                             val count = input.read(buffer)
                             if (count < 0) break
-                            require(output.size() + count <= 10 * 1024 * 1024) { "Backup exceeds the 10 MB import limit." }
+                            require(output.size() + count <= 30 * 1024 * 1024) { "Backup exceeds the 30 MB import limit." }
                             output.write(buffer, 0, count)
                         }
                         output.toByteArray()
                     } ?: error("Could not open the selected backup.")
                 }
-                val restoredProjects = withContext(Dispatchers.IO) { portableBackup.importJson(String(bytes, Charsets.UTF_8)) }
+                val restoreResult = withContext(Dispatchers.IO) { portableBackup.importJson(String(bytes, Charsets.UTF_8)) }
                 projects.clear()
-                projects.addAll(restoredProjects.map { workspace ->
+                projects.addAll(restoreResult.projects.map { workspace ->
                     Project(workspace, conversationStore.conversations(workspace.id).map { stored ->
                         Conversation(id = stored.id, title = stored.title, preview = stored.messages.lastOrNull()?.content?.take(70).orEmpty(), updatedAtEpochMs = stored.updatedAtEpochMs)
                     })
                 })
                 if (projects.none { it.id == activeProject?.id }) activeProject = projects.firstOrNull()
-            }.onSuccess { backupStatus = "Backup restored. Reconnect any project folder whose Android access grant is no longer active." }
+                restoreResult
+            }.onSuccess { result ->
+                backupStatus = "Restored ${result.filesRestored} project file(s); skipped ${result.filesSkipped} existing or inaccessible file(s). Reconnect folders to restore into a different location."
+            }
                 .onFailure { backupStatus = it.message ?: "Backup import failed." }
         }
     }
@@ -1271,7 +1274,7 @@ private fun GitStatusSheet(project: WorkspaceProject) {
             }
             TextButton(onClick = { refresh() }, enabled = !busy) { Text("Refresh", color = Color(0xFFC5C1FF)) }
         }
-        Text("Git runs offline on a bounded private mirror. A commit updates only this project's .git metadata; project files are rechecked before commit sync. Limits: 5,000 files, 150 MB total and 20 MB per file.", color = TextMuted, fontSize = 11.sp, lineHeight = 16.sp, modifier = Modifier.padding(vertical = 10.dp))
+        Text("Git runs offline on a bounded private mirror. Commit stages all unignored changed files shown and updates only this project's .git metadata; workspace files are rechecked before sync. Limits: 5,000 files, 150 MB total and 20 MB per file.", color = TextMuted, fontSize = 11.sp, lineHeight = 16.sp, modifier = Modifier.padding(vertical = 10.dp))
         if (busy) Text("Scanning selected project…", color = TextMuted, fontSize = 13.sp)
         snapshot?.let { state ->
             if (!state.isRepository) {
@@ -1317,7 +1320,7 @@ private fun GitStatusSheet(project: WorkspaceProject) {
             enabled = !busy && commitMessage.isNotBlank() && snapshot?.let { !it.isRepository || it.changes.isNotEmpty() } == true,
             modifier = Modifier.fillMaxWidth().height(48.dp),
             colors = ButtonDefaults.buttonColors(containerColor = Accent),
-        ) { Text(if (busy) "Working…" else if (snapshot?.isRepository == false) "Initialize and commit" else "Commit selected workspace changes", color = Color.White) }
+        ) { Text(if (busy) "Working…" else if (snapshot?.isRepository == false) "Initialize and commit" else "Commit all listed changes", color = Color.White) }
         Text("ProTask does not push or fetch. Commit is local and updates Git metadata only after safety checks.", color = TextMuted, fontSize = 11.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 8.dp))
     }
 }
@@ -1326,7 +1329,7 @@ private fun GitStatusSheet(project: WorkspaceProject) {
 private fun BackupSettingsSheet(status: String?, onExport: () -> Unit, onImport: () -> Unit, onDismiss: () -> Unit) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 22.dp).padding(bottom = 28.dp)) {
         Text("Backup and restore", color = TextMain, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
-        Text("Export project metadata, conversations, and project instructions as a portable JSON file. Restore merges history and project records. ProTask never puts provider API keys or workspace file contents in this backup; project files remain in the selected folder.", color = TextMuted, fontSize = 13.sp, lineHeight = 19.sp, modifier = Modifier.padding(vertical = 14.dp))
+        Text("Export project files, metadata, conversations, and project instructions as a portable JSON file. Restore merges history and never overwrites existing workspace files. Provider API keys, .git internals, and generated build/dependency folders are excluded. Backup is capped at 12 MB of project files and 30 MB total.", color = TextMuted, fontSize = 13.sp, lineHeight = 19.sp, modifier = Modifier.padding(vertical = 14.dp))
         Button(onClick = onExport, modifier = Modifier.fillMaxWidth().height(47.dp), colors = ButtonDefaults.buttonColors(containerColor = Accent)) { Text("Export backup", color = Color.White) }
         Spacer(Modifier.height(8.dp))
         Button(onClick = onImport, modifier = Modifier.fillMaxWidth().height(47.dp), colors = ButtonDefaults.buttonColors(containerColor = SurfaceRaised)) { Text("Restore backup", color = TextMain) }

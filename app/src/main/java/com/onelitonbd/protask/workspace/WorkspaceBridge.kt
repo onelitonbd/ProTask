@@ -120,18 +120,49 @@ class WorkspaceBridge(
         }.getOrDefault(false)
     }
 
-    private fun readDocumentText(document: DocumentFile): String {
+    private fun readDocumentText(document: DocumentFile): String =
+        String(readDocumentBytes(document, maxReadBytes), StandardCharsets.UTF_8)
+
+    private fun readDocumentBytes(document: DocumentFile, maxBytes: Int): ByteArray {
         val output = ByteArrayOutputStream()
         contentResolver.openInputStream(document.uri)?.use { input ->
             val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
             while (true) {
                 val count = input.read(buffer)
                 if (count < 0) break
-                require(output.size() + count <= maxReadBytes) { "File exceeds the $maxReadBytes-byte limit" }
+                require(output.size() + count <= maxBytes) { "File exceeds the $maxBytes-byte limit" }
                 output.write(buffer, 0, count)
             }
         } ?: throw FileNotFoundException("Unable to read staged workspace document")
-        return output.toString(StandardCharsets.UTF_8.name())
+        return output.toByteArray()
+    }
+
+    /** Creates a restored file only when its workspace-relative destination does not already exist. */
+    fun writeBytesIfAbsent(relativeFile: String, bytes: ByteArray) {
+        val segments = WorkspacePathPolicy.fileSegments(relativeFile)
+        require(bytes.size <= maxReadBytes) { "Restored file exceeds the $maxReadBytes-byte limit" }
+        var parent = root
+        segments.dropLast(1).forEach { segment ->
+            val found = parent.findFile(segment)
+            parent = found ?: parent.createDirectory(segment) ?: throw FileNotFoundException("Unable to create workspace folder")
+            require(parent.isDirectory) { "A restored-file parent is not a directory" }
+        }
+        val name = segments.last()
+        require(parent.findFile(name) == null) { "Restore skipped $relativeFile because a file already exists there." }
+        val token = java.util.UUID.randomUUID().toString()
+        val staged = parent.createFile("application/octet-stream", ".protask-restore-$token")
+            ?: throw FileNotFoundException("Unable to stage restored workspace file")
+        var promoted = false
+        try {
+            contentResolver.openOutputStream(staged.uri, "wt")?.use { it.write(bytes); it.flush() }
+                ?: throw FileNotFoundException("Unable to write restored workspace file")
+            require(readDocumentBytes(staged, maxReadBytes).contentEquals(bytes)) { "Restored workspace file failed verification." }
+            require(parent.findFile(name) == null) { "Restore skipped $relativeFile because it appeared during import." }
+            require(staged.renameTo(name)) { "Workspace provider could not finalize restored file $relativeFile" }
+            promoted = true
+        } finally {
+            if (!promoted) staged.delete()
+        }
     }
 
     /** Removes a file only if it still matches the reviewed content. */
