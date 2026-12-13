@@ -23,6 +23,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -91,6 +93,22 @@ import androidx.compose.foundation.layout.WindowInsets as ComposeWindowInsets
 import com.onelitonbd.protask.workspace.WorkspaceAccess
 import com.onelitonbd.protask.workspace.WorkspaceProject
 import com.onelitonbd.protask.workspace.WorkspaceRepository
+import com.onelitonbd.protask.workspace.WorkspaceEntry
+import com.onelitonbd.protask.workspace.WorkspaceBridge
+import com.onelitonbd.protask.workspace.WorkspaceAgentTools
+import com.onelitonbd.protask.workspace.WorkspaceToolResult
+import com.onelitonbd.protask.workspace.PendingWorkspaceEdit
+import com.onelitonbd.protask.workspace.ConversationStore
+import com.onelitonbd.protask.workspace.StoredConversation
+import com.onelitonbd.protask.workspace.PortableBackupManager
+import com.onelitonbd.protask.provider.ChatMessage
+import com.onelitonbd.protask.provider.OpenAiCompatibleClient
+import com.onelitonbd.protask.provider.ProviderConfig
+import com.onelitonbd.protask.provider.ProviderModel
+import com.onelitonbd.protask.provider.ProviderVault
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.withContext
 import com.onelitonbd.protask.sandbox.PRootSandboxManager
 import com.onelitonbd.protask.sandbox.SandboxSettingsSheet
 import com.onelitonbd.protask.sandbox.UbuntuInstallWorker
@@ -132,7 +150,12 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private data class Conversation(val title: String, val preview: String = "")
+private data class Conversation(
+    val id: String = java.util.UUID.randomUUID().toString(),
+    val title: String,
+    val preview: String = "",
+    val updatedAtEpochMs: Long = System.currentTimeMillis(),
+)
 private data class Project(
     val workspace: WorkspaceProject,
     val conversations: List<Conversation> = emptyList(),
@@ -141,29 +164,53 @@ private data class Project(
     val name: String get() = workspace.name
 }
 private enum class Page { PROJECTS, CHAT }
-private enum class Sheet { NEW_PROJECT, QUICK_START, SETTINGS, SANDBOX, MODELS, PROJECTS, INSPECTOR, ACTIONS, CUSTOMIZATIONS, CONVERSATION_MENU }
+private enum class Sheet { NEW_PROJECT, QUICK_START, SETTINGS, SANDBOX, MODELS, PROJECTS, INSPECTOR, ACTIONS, CUSTOMIZATIONS, CONVERSATION_MENU, WORKSPACE_FILES, FILE_EDITOR, BACKUP }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ProTaskApp() {
     val context = LocalContext.current
     val repository = remember(context) { WorkspaceRepository(context) }
+    val conversationStore = remember(context) { ConversationStore(context) }
     val sandboxManager = remember(context) { PRootSandboxManager(context) }
+    val providerVault = remember(context) { ProviderVault(context) }
+    val providerClient = remember { OpenAiCompatibleClient() }
     val screenScope = rememberCoroutineScope()
+    var providerConfig by remember { mutableStateOf(providerVault.load()) }
+    var providerCheckRunning by remember { mutableStateOf(false) }
+    var providerCheckMessage by rememberSaveable { mutableStateOf<String?>(null) }
+    var discoveredModels by remember { mutableStateOf<List<ProviderModel>>(emptyList()) }
+    var generationJob by remember { mutableStateOf<Job?>(null) }
+    var chatError by rememberSaveable { mutableStateOf<String?>(null) }
+    var generationRunning by remember { mutableStateOf(false) }
+    var pendingWorkspaceEdit by remember { mutableStateOf<PendingWorkspaceEdit?>(null) }
+    var fileBrowserPath by rememberSaveable { mutableStateOf("") }
+    var selectedFilePath by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedFileOriginal by remember { mutableStateOf<String?>(null) }
     var sandboxSmokeResult by rememberSaveable { mutableStateOf<String?>(null) }
     var sandboxSmokeError by rememberSaveable { mutableStateOf<String?>(null) }
     var sandboxSmokeRunning by remember { mutableStateOf(false) }
     val projects = remember(repository) {
         mutableStateListOf<Project>().apply {
-            addAll(repository.loadProjects().map(::Project))
+            addAll(repository.loadProjects().map { workspace ->
+                val conversations = conversationStore.conversations(workspace.id).map { stored ->
+                    Conversation(
+                        id = stored.id,
+                        title = stored.title,
+                        preview = stored.messages.lastOrNull()?.content?.take(70).orEmpty(),
+                        updatedAtEpochMs = stored.updatedAtEpochMs,
+                    )
+                }
+                Project(workspace, conversations)
+            })
         }
     }
     var page by rememberSaveable { mutableStateOf(Page.PROJECTS) }
     var activeProject by remember { mutableStateOf(projects.firstOrNull()) }
     var activeConversation by remember { mutableStateOf<Conversation?>(null) }
     var activeSheet by remember { mutableStateOf<Sheet?>(null) }
-    var selectedModel by rememberSaveable { mutableStateOf("No model connected") }
-    var providerName by rememberSaveable { mutableStateOf("OpenAI-compatible") }
+    var selectedModel by rememberSaveable { mutableStateOf(providerConfig?.modelId ?: "No model connected") }
+    var providerName by rememberSaveable { mutableStateOf(providerConfig?.label ?: "OpenAI-compatible") }
     var draft by rememberSaveable { mutableStateOf("") }
     var projectFilter by rememberSaveable { mutableStateOf("Projects") }
     var selectedTreeUri by rememberSaveable { mutableStateOf<String?>(null) }
@@ -171,7 +218,235 @@ private fun ProTaskApp() {
     var folderPickerError by rememberSaveable { mutableStateOf<String?>(null) }
     var registryError by rememberSaveable { mutableStateOf<String?>(null) }
     var reconnectProjectId by remember { mutableStateOf<String?>(null) }
-    val sentMessages = remember { mutableStateListOf<String>() }
+    val sentMessages = remember { mutableStateListOf<ChatMessage>() }
+    val portableBackup = remember(repository, conversationStore) { PortableBackupManager(repository, conversationStore) }
+    var backupStatus by rememberSaveable { mutableStateOf<String?>(null) }
+
+    val exportBackup = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri != null) screenScope.launch {
+            runCatching {
+                val json = withContext(Dispatchers.IO) { portableBackup.exportJson() }
+                withContext(Dispatchers.IO) {
+                    context.contentResolver.openOutputStream(uri, "wt")?.bufferedWriter(Charsets.UTF_8)?.use { it.write(json) }
+                        ?: error("Could not create the selected backup file.")
+                }
+            }.onSuccess { backupStatus = "Backup exported. Provider API keys and project file contents are not included." }
+                .onFailure { backupStatus = it.message ?: "Backup export failed." }
+        }
+    }
+    val importBackup = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) screenScope.launch {
+            runCatching {
+                val bytes = withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        val output = java.io.ByteArrayOutputStream()
+                        val buffer = ByteArray(16 * 1024)
+                        while (true) {
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            require(output.size() + count <= 10 * 1024 * 1024) { "Backup exceeds the 10 MB import limit." }
+                            output.write(buffer, 0, count)
+                        }
+                        output.toByteArray()
+                    } ?: error("Could not open the selected backup.")
+                }
+                val restoredProjects = withContext(Dispatchers.IO) { portableBackup.importJson(String(bytes, Charsets.UTF_8)) }
+                projects.clear()
+                projects.addAll(restoredProjects.map { workspace ->
+                    Project(workspace, conversationStore.conversations(workspace.id).map { stored ->
+                        Conversation(id = stored.id, title = stored.title, preview = stored.messages.lastOrNull()?.content?.take(70).orEmpty(), updatedAtEpochMs = stored.updatedAtEpochMs)
+                    })
+                })
+                if (projects.none { it.id == activeProject?.id }) activeProject = projects.firstOrNull()
+            }.onSuccess { backupStatus = "Backup restored. Reconnect any project folder whose Android access grant is no longer active." }
+                .onFailure { backupStatus = it.message ?: "Backup import failed." }
+        }
+    }
+
+    fun persistActiveConversation() {
+        val conversation = activeConversation ?: return
+        val project = activeProject ?: return
+        val updated = conversation.copy(
+            preview = sentMessages.lastOrNull()?.content?.take(70).orEmpty(),
+            updatedAtEpochMs = System.currentTimeMillis(),
+        )
+        activeConversation = updated
+        try {
+            conversationStore.save(StoredConversation(updated.id, project.id, updated.title, updated.updatedAtEpochMs, sentMessages.toList()))
+            val index = projects.indexOfFirst { it.id == project.id }
+            if (index >= 0) {
+                projects[index] = projects[index].copy(
+                    conversations = (projects[index].conversations.filterNot { it.id == updated.id } + updated)
+                        .sortedByDescending { it.updatedAtEpochMs },
+                )
+            }
+        } catch (error: Exception) {
+            chatError = error.message ?: "Conversation history could not be saved."
+        }
+    }
+
+    fun submitPrompt(message: String) {
+        val text = message.trim()
+        if (text.isEmpty() || generationRunning) return
+        val project = activeProject ?: projects.firstOrNull()
+        if (project == null) {
+            activeSheet = Sheet.NEW_PROJECT
+            return
+        }
+        activeProject = project
+        if (activeConversation == null || activeConversation?.title == "New conversation") {
+activeConversation = Conversation(title = text.take(80), preview = "now")
+        }
+        sentMessages.add(ChatMessage("user", text))
+        persistActiveConversation()
+        draft = ""
+        chatError = null
+        page = Page.CHAT
+        val config = providerConfig
+        if (config == null) {
+            chatError = "Connect a provider before sending prompts. Your message remains on this device."
+            return
+        }
+        val requestMessages = sentMessages.toList()
+        sentMessages.add(ChatMessage("assistant", ""))
+        val answerIndex = sentMessages.lastIndex
+        generationRunning = true
+        generationJob = screenScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    providerClient.streamChat(config, requestMessages) { delta ->
+                        withContext(Dispatchers.Main.immediate) {
+                            sentMessages.getOrNull(answerIndex)?.let { current ->
+                                sentMessages[answerIndex] = current.copy(content = current.content + delta)
+                            }
+                        }
+                    }
+                }
+                if (sentMessages.getOrNull(answerIndex)?.content.isNullOrBlank()) {
+                    sentMessages[answerIndex] = ChatMessage("assistant", "The provider returned an empty response.")
+                }
+                persistActiveConversation()
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                if (sentMessages.getOrNull(answerIndex)?.content.isNullOrBlank()) {
+                    sentMessages[answerIndex] = ChatMessage("assistant", "Response cancelled.")
+                }
+                persistActiveConversation()
+                throw error
+            } catch (error: Exception) {
+                sentMessages.removeAt(answerIndex)
+                chatError = error.message ?: "Provider request failed. Check your connection and settings."
+            } finally {
+                generationRunning = false
+                generationJob = null
+            }
+        }
+    }
+
+    suspend fun continueAgent(config: ProviderConfig, project: Project) {
+        val bridge = WorkspaceBridge(context, Uri.parse(project.workspace.treeUri))
+        val tools = WorkspaceAgentTools(bridge)
+        val system = ChatMessage(
+            "system",
+            "You are ProTask, a coding assistant operating only within the user-selected project workspace. Use the provided bounded tools for inspection. Never claim to have changed a file: propose_write_file only creates a review card, and the user must approve each change. Do not request shell execution, access external paths, or expose secrets. Keep tool calls minimal and explain actions.\n\nProject instructions:\n${conversationStore.projectInstructions(project.id)}",
+        )
+        repeat(8) {
+            val turn = withContext(Dispatchers.IO) { providerClient.agentTurn(config, listOf(system) + sentMessages.toList()) }
+            val call = turn.toolCalls.firstOrNull()
+            if (call == null) {
+                if (turn.assistantText.isNotBlank()) sentMessages.add(ChatMessage("assistant", turn.assistantText))
+                persistActiveConversation()
+                return
+            }
+            sentMessages.add(ChatMessage("assistant", turn.assistantText, toolCalls = listOf(call)))
+            persistActiveConversation()
+            when (val result = withContext(Dispatchers.IO) { tools.execute(call.id, call.name, call.argumentsJson) }) {
+                is WorkspaceToolResult.Output -> {
+                    sentMessages.add(ChatMessage("tool", result.text, call.id, call.name))
+                    persistActiveConversation()
+                }
+                is WorkspaceToolResult.ProposedEdit -> {
+                    pendingWorkspaceEdit = result.edit
+                    return
+                }
+            }
+        }
+        sentMessages.add(ChatMessage("assistant", "Stopped after the safe limit of eight workspace tool calls. Review the results, then continue if needed."))
+    }
+
+    fun startAgent(message: String? = null) {
+        if (generationRunning) return
+        val project = activeProject ?: projects.firstOrNull()
+        if (project == null) {
+            activeSheet = Sheet.NEW_PROJECT
+            return
+        }
+        if (!WorkspaceAccess.hasPersistedReadWriteGrant(context, project.workspace.treeUri)) {
+            chatError = "Reconnect this project's folder before using workspace tools."
+            return
+        }
+        val config = providerConfig
+        if (config == null) {
+            chatError = "Connect a provider before starting an agent turn."
+            activeSheet = Sheet.MODELS
+            return
+        }
+        activeProject = project
+        message?.trim()?.takeIf(String::isNotEmpty)?.let { text ->
+            if (activeConversation == null || activeConversation?.title == "New conversation") activeConversation = Conversation(title = text.take(80), preview = "now")
+            sentMessages.add(ChatMessage("user", text))
+            persistActiveConversation()
+            draft = ""
+        }
+        chatError = null
+        page = Page.CHAT
+        generationRunning = true
+        generationJob = screenScope.launch {
+            try {
+                continueAgent(config, project)
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                chatError = error.message ?: "Agent turn failed. No unapproved file changes were applied."
+            } finally {
+                generationRunning = false
+                generationJob = null
+            }
+        }
+    }
+
+    fun resolveWorkspaceEdit(approve: Boolean) {
+        val edit = pendingWorkspaceEdit ?: return
+        val project = activeProject ?: return
+        val config = providerConfig ?: return
+        pendingWorkspaceEdit = null
+        generationRunning = true
+        generationJob = screenScope.launch {
+            try {
+                val result = if (approve) {
+                    withContext(Dispatchers.IO) {
+                        WorkspaceBridge(context, Uri.parse(project.workspace.treeUri)).writeTextIfUnchanged(
+                            edit.path, edit.originalContent, edit.proposedContent,
+                        )
+                    }
+                    "Approved and applied the reviewed edit to ${edit.path}."
+                } else {
+                    "User declined the proposed edit to ${edit.path}. No workspace file was changed."
+                }
+                sentMessages.add(ChatMessage("tool", result, edit.toolCallId, "propose_write_file"))
+                persistActiveConversation()
+                continueAgent(config, project)
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                chatError = error.message ?: "Could not safely apply the reviewed edit."
+                sentMessages.add(ChatMessage("tool", "Edit was not applied: ${chatError}", edit.toolCallId, "propose_write_file"))
+                persistActiveConversation()
+            } finally {
+                generationRunning = false
+                generationJob = null
+            }
+        }
+    }
 
     fun persistProjects() {
         registryError = if (repository.saveProjects(projects.map { it.workspace })) {
@@ -262,14 +537,17 @@ private fun ProTaskApp() {
                                 },
                                 onCreateConversation = {
                                     activeProject = project
-                                    activeConversation = Conversation("New conversation")
+                                    activeConversation = Conversation(title = "New conversation")
                                     sentMessages.clear()
+                                    chatError = null
                                     page = Page.CHAT
                                 },
                                 onOpenConversation = { conversation ->
                                     activeProject = project
                                     activeConversation = conversation
                                     sentMessages.clear()
+                                    sentMessages.addAll(conversationStore.messages(conversation.id))
+                                    chatError = null
                                     page = Page.CHAT
                                 },
                             )
@@ -284,22 +562,8 @@ private fun ProTaskApp() {
                     onModelClick = { activeSheet = Sheet.MODELS },
                     onAddClick = { activeSheet = Sheet.ACTIONS },
                     onMicClick = { activeSheet = Sheet.ACTIONS },
-                    onSend = {
-                        val message = draft.trim()
-                        if (message.isNotEmpty()) {
-                            val project = activeProject ?: projects.firstOrNull()
-                            if (project == null) {
-                                activeSheet = Sheet.NEW_PROJECT
-                            } else {
-                                activeProject = project
-                                activeConversation = Conversation(message, "now")
-                                sentMessages.clear()
-                                sentMessages.add(message)
-                                draft = ""
-                                page = Page.CHAT
-                            }
-                        }
-                    },
+                    onAgentClick = { startAgent(draft) },
+                    onSend = { submitPrompt(draft) },
                 )
             } else {
                 ChatTopBar(
@@ -311,7 +575,13 @@ private fun ProTaskApp() {
                 ChatBody(
                     conversation = activeConversation,
                     messages = sentMessages,
-                    modelConnected = selectedModel != "No model connected",
+                    modelConnected = providerConfig != null,
+                    error = chatError,
+                    generating = generationRunning,
+                    pendingEdit = pendingWorkspaceEdit,
+                    onApproveEdit = { resolveWorkspaceEdit(true) },
+                    onRejectEdit = { resolveWorkspaceEdit(false) },
+                    onStop = { generationJob?.cancel() },
                     onConnectModel = { activeSheet = Sheet.MODELS },
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                 )
@@ -322,13 +592,8 @@ private fun ProTaskApp() {
                     onModelClick = { activeSheet = Sheet.MODELS },
                     onAddClick = { activeSheet = Sheet.ACTIONS },
                     onMicClick = { activeSheet = Sheet.ACTIONS },
-                    onSend = {
-                        val message = draft.trim()
-                        if (message.isNotEmpty()) {
-                            sentMessages.add(message)
-                            draft = ""
-                        }
-                    },
+                    onAgentClick = { startAgent(draft) },
+                    onSend = { submitPrompt(draft) },
                 )
             }
         }
@@ -398,6 +663,7 @@ private fun ProTaskApp() {
                     onModels = { activeSheet = Sheet.MODELS },
                     onCustomizations = { activeSheet = Sheet.CUSTOMIZATIONS },
                     onSandbox = { activeSheet = Sheet.SANDBOX },
+                    onBackup = { activeSheet = Sheet.BACKUP },
                 )
                 Sheet.SANDBOX -> SandboxSettingsSheet(
                     manager = sandboxManager,
@@ -428,14 +694,102 @@ private fun ProTaskApp() {
                 Sheet.MODELS -> ModelsSheet(
                     selectedModel = selectedModel,
                     providerName = providerName,
-                    onSelect = { model -> selectedModel = model; activeSheet = null },
+                    initialConfig = providerConfig,
+                    testRunning = providerCheckRunning,
+                    testMessage = providerCheckMessage,
+                    discoveredModels = discoveredModels,
+                    onSelect = { model ->
+                        selectedModel = model
+                        providerConfig?.copy(modelId = model)?.let { updated -> runCatching { providerVault.save(updated) }.onSuccess { providerConfig = updated } }
+                        activeSheet = null
+                    },
                     onProviderName = { providerName = it },
+                    onSave = { config ->
+                        runCatching { providerVault.save(config) }
+                            .onSuccess {
+                                providerConfig = config
+                                providerName = config.label
+                                selectedModel = config.modelId
+                                providerCheckMessage = "Encrypted provider settings saved on this device."
+                                activeSheet = null
+                            }
+                            .onFailure { providerCheckMessage = it.message ?: "Could not save provider settings." }
+                    },
+                    onTest = { config ->
+                        screenScope.launch {
+                            providerCheckRunning = true
+                            providerCheckMessage = null
+                            try {
+                                discoveredModels = withContext(Dispatchers.IO) { providerClient.testConnection(config) }
+                                providerCheckMessage = "Connected successfully. Found ${discoveredModels.size} model(s)."
+                            } catch (error: Exception) {
+                                providerCheckMessage = error.message ?: "Connection test failed. Check the URL and credentials."
+                            } finally {
+                                providerCheckRunning = false
+                            }
+                        }
+                    },
+                    onDelete = {
+                        providerVault.clear()
+                        providerConfig = null
+                        selectedModel = "No model connected"
+                        providerCheckMessage = "Provider credentials removed from this device."
+                    },
                 )
                 Sheet.PROJECTS -> ProjectFilterSheet(
                     selected = projectFilter,
                     onSelect = { projectFilter = it; activeSheet = null },
                 )
                 Sheet.INSPECTOR -> InspectorSheet()
+                Sheet.WORKSPACE_FILES -> activeProject?.let { project ->
+                    WorkspaceFilesSheet(
+                        project = project.workspace,
+                        initialPath = fileBrowserPath,
+                        onNavigate = { fileBrowserPath = it },
+                        onOpenFile = { path ->
+                            screenScope.launch {
+                                try {
+                                    val text = withContext(Dispatchers.IO) { WorkspaceBridge(context, Uri.parse(project.workspace.treeUri)).readText(path) }
+                                    require('\u0000' !in text) { "This looks like a binary file and cannot be edited as text." }
+                                    selectedFilePath = path
+                                    selectedFileOriginal = text
+                                    activeSheet = Sheet.FILE_EDITOR
+                                } catch (error: Exception) {
+                                    chatError = error.message ?: "Could not open this workspace file."
+                                }
+                            }
+                        },
+                    )
+                } ?: Text("Open a project to browse its files.", color = TextMuted, modifier = Modifier.padding(24.dp))
+                Sheet.FILE_EDITOR -> {
+                    val path = selectedFilePath
+                    val original = selectedFileOriginal
+                    if (path != null && original != null) WorkspaceFileEditorSheet(
+                        path = path,
+                        original = original,
+                        onCancel = { activeSheet = Sheet.WORKSPACE_FILES },
+                        onSave = { replacement ->
+                            screenScope.launch {
+                                try {
+                                    withContext(Dispatchers.IO) {
+                                        val project = activeProject ?: error("No active project.")
+                                        WorkspaceBridge(context, Uri.parse(project.workspace.treeUri)).writeTextIfUnchanged(path, original, replacement)
+                                    }
+                                    selectedFileOriginal = replacement
+                                    activeSheet = Sheet.WORKSPACE_FILES
+                                } catch (error: Exception) {
+                                    chatError = error.message ?: "File was not saved."
+                                }
+                            }
+                        },
+                    ) else Text("No file is open.", color = TextMuted, modifier = Modifier.padding(24.dp))
+                }
+                Sheet.BACKUP -> BackupSettingsSheet(
+                    status = backupStatus,
+                    onExport = { exportBackup.launch("protask-backup.json") },
+                    onImport = { importBackup.launch(arrayOf("application/json", "text/json")) },
+                    onDismiss = { activeSheet = Sheet.SETTINGS },
+                )
                 Sheet.ACTIONS -> ActionsSheet(
                     onNewProject = {
                         selectedTreeUri = null
@@ -448,9 +802,18 @@ private fun ProTaskApp() {
                         activeSheet = Sheet.QUICK_START
                     },
                     onModels = { activeSheet = Sheet.MODELS },
+                    onFiles = { fileBrowserPath = ""; activeSheet = Sheet.WORKSPACE_FILES },
                     onDismiss = { activeSheet = null },
                 )
-                Sheet.CUSTOMIZATIONS -> CustomizationsSheet()
+                Sheet.CUSTOMIZATIONS -> CustomizationsSheet(
+                    projectName = activeProject?.name,
+                    initialInstructions = activeProject?.let { conversationStore.projectInstructions(it.id) }.orEmpty(),
+                    onSave = { text -> activeProject?.let { project ->
+                        runCatching { conversationStore.saveProjectInstructions(project.id, text) }
+                            .onFailure { chatError = it.message ?: "Could not save project instructions." }
+                            .onSuccess { activeSheet = null }
+                    } },
+                )
                 Sheet.CONVERSATION_MENU -> ConversationMenuSheet(activeConversation?.title ?: "Conversation")
             }
         }
@@ -585,6 +948,7 @@ private fun MessageComposer(
     onModelClick: () -> Unit,
     onAddClick: () -> Unit,
     onMicClick: () -> Unit,
+    onAgentClick: () -> Unit,
     onSend: () -> Unit,
 ) {
     Column(
@@ -627,7 +991,10 @@ private fun MessageComposer(
             IconButton(onClick = onMicClick, modifier = Modifier.size(34.dp)) {
                 Icon(Icons.Outlined.MicNone, contentDescription = "Voice input", tint = TextMuted, modifier = Modifier.size(20.dp))
             }
-            Spacer(Modifier.width(3.dp))
+            Spacer(Modifier.width(2.dp))
+            IconButton(onClick = onAgentClick, modifier = Modifier.size(34.dp)) {
+                Icon(Icons.Outlined.AutoAwesome, contentDescription = "Run bounded workspace agent", tint = Color(0xFFC5C1FF), modifier = Modifier.size(19.dp))
+            }
             IconButton(
                 onClick = onSend,
                 modifier = Modifier.size(40.dp).clip(CircleShape)
@@ -658,8 +1025,14 @@ private fun ChatTopBar(title: String, onBack: () -> Unit, onInspector: () -> Uni
 @Composable
 private fun ChatBody(
     conversation: Conversation?,
-    messages: List<String>,
+    messages: List<ChatMessage>,
     modelConnected: Boolean,
+    error: String?,
+    generating: Boolean,
+    pendingEdit: PendingWorkspaceEdit?,
+    onApproveEdit: () -> Unit,
+    onRejectEdit: () -> Unit,
+    onStop: () -> Unit,
     onConnectModel: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -680,8 +1053,37 @@ private fun ChatBody(
         }
         if (messages.isNotEmpty()) {
             items(messages) { message ->
-                Text(message, color = TextMain, fontSize = 16.sp, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(ComposerBg).padding(16.dp))
+                Text(
+                    (if (message.role == "tool") "Workspace tool${message.toolName?.let { " · $it" } ?: ""}\n" else "") +
+                        message.content.ifBlank { if (generating && message.role == "assistant") "…" else "" },
+                    color = if (message.role == "tool") TextMuted else TextMain,
+                    fontSize = 15.sp,
+                    lineHeight = 22.sp,
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
+                        .background(if (message.role == "user") ComposerBg else Color(0xFF151518)).padding(16.dp),
+                )
             }
+        }
+        pendingEdit?.let { edit ->
+            item {
+                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).border(1.dp, Color(0xFF7A6840), RoundedCornerShape(18.dp)).background(Color(0xFF211E18)).padding(15.dp)) {
+                    Text("Review proposed workspace edit", color = Color(0xFFFFD58C), fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                    Text(edit.path, color = TextMain, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
+                    Text(edit.reason, color = TextMuted, fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.padding(top = 4.dp))
+                    Text("Before: ${edit.originalContent?.take(1200) ?: "(new file)"}", color = TextMuted, fontSize = 11.sp, lineHeight = 15.sp, modifier = Modifier.padding(top = 10.dp))
+                    Text("After: ${edit.proposedContent.take(1200)}${if (edit.proposedContent.length > 1200) "…" else ""}", color = TextMain, fontSize = 11.sp, lineHeight = 15.sp, modifier = Modifier.padding(top = 6.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = onRejectEdit) { Text("Deny", color = Color(0xFFFFB4AB)) }
+                        Button(onClick = onApproveEdit, enabled = !generating, colors = ButtonDefaults.buttonColors(containerColor = Accent)) { Text("Approve edit", color = Color.White) }
+                    }
+                }
+            }
+        }
+        if (error != null) item {
+            Text(error, color = Color(0xFFFF9B8F), fontSize = 12.sp, lineHeight = 17.sp)
+        }
+        if (generating) item {
+            TextButton(onClick = onStop) { Text("Stop response", color = Color(0xFFFFB4AB)) }
         }
         item {
             Column(
@@ -695,7 +1097,7 @@ private fun ChatBody(
                 }
                 Spacer(Modifier.height(12.dp))
                 Text(
-                    if (modelConnected) "Provider selected for the UI preview. This build does not send API requests yet; agent execution will be enabled in a later build." else "Connect a model to begin. This prototype shows the workspace and agent workflow UI; it does not send prompts to a provider yet.",
+                    if (modelConnected) "Send uses a streaming provider response. The sparkle button starts a bounded workspace-agent turn: reads/searches are limited and every file replacement requires your review. Arbitrary shell and Ubuntu access are not exposed." else "Connect a model to begin. Prompts are not sent until an encrypted provider configuration is saved.",
                     color = TextMuted,
                     fontSize = 14.sp,
                     lineHeight = 21.sp,
@@ -707,6 +1109,91 @@ private fun ChatBody(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun WorkspaceFilesSheet(
+    project: WorkspaceProject,
+    initialPath: String,
+    onNavigate: (String) -> Unit,
+    onOpenFile: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    var path by remember(project.id) { mutableStateOf(initialPath) }
+    var entries by remember { mutableStateOf<List<WorkspaceEntry>>(emptyList()) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var loading by remember { mutableStateOf(false) }
+    LaunchedEffect(project.treeUri, path) {
+        loading = true
+        error = null
+        try {
+            entries = withContext(Dispatchers.IO) { WorkspaceBridge(context, Uri.parse(project.treeUri)).list(path) }
+            onNavigate(path)
+        } catch (failure: Exception) {
+            error = failure.message ?: "Could not read this folder."
+        } finally {
+            loading = false
+        }
+    }
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 28.dp)) {
+        Text("Project files", color = TextMain, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+        Text(project.name, color = TextMuted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp, bottom = 10.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(path.ifBlank { "/" }, color = Color(0xFFC5C1FF), fontSize = 13.sp, modifier = Modifier.weight(1f))
+            TextButton(onClick = { path = path.substringBeforeLast('/', "") }, enabled = path.isNotEmpty()) { Text("Up", color = TextMuted) }
+            TextButton(onClick = { path = "" }) { Text("Root", color = TextMuted) }
+        }
+        if (loading) Text("Loading…", color = TextMuted, fontSize = 12.sp)
+        error?.let { Text(it, color = Color(0xFFFF9B8F), fontSize = 12.sp, lineHeight = 17.sp) }
+        entries.filterNot { it.name.startsWith(".protask-") }.take(300).forEach { entry ->
+            val child = listOf(path, entry.name).filter(String::isNotEmpty).joinToString("/")
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable {
+                    if (entry.isDirectory) path = child else onOpenFile(child)
+                }.padding(horizontal = 10.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(if (entry.isDirectory) Icons.Outlined.FolderOpen else Icons.Outlined.Description, contentDescription = null, tint = if (entry.isDirectory) Accent else TextMuted, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(10.dp))
+                Text(entry.name, color = TextMain, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                Text(if (entry.isDirectory) "Folder" else entry.sizeBytes?.let(::formatBytes) ?: "File", color = TextMuted, fontSize = 11.sp)
+            }
+        }
+        Text("Text editor limit: 1 MB per file. Writes are staged, checked against the reviewed original, and saved only when you tap Save.", color = TextMuted, fontSize = 11.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 12.dp))
+    }
+}
+
+@Composable
+private fun WorkspaceFileEditorSheet(path: String, original: String, onCancel: () -> Unit, onSave: (String) -> Unit) {
+    var text by remember(path, original) { mutableStateOf(original) }
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp).padding(bottom = 26.dp)) {
+        Text(path, color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text("Review your changes before saving. If the file changed elsewhere, ProTask refuses to overwrite it.", color = TextMuted, fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.padding(vertical = 9.dp))
+        OutlinedTextField(
+            value = text,
+            onValueChange = { if (it.length <= 1_048_576) text = it },
+            modifier = Modifier.fillMaxWidth().height(360.dp),
+            minLines = 12,
+            colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Accent, unfocusedBorderColor = Stroke, focusedTextColor = TextMain, unfocusedTextColor = TextMain),
+        )
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            TextButton(onClick = onCancel) { Text("Cancel", color = TextMuted) }
+            Button(onClick = { onSave(text) }, enabled = text != original, colors = ButtonDefaults.buttonColors(containerColor = Accent)) { Text("Save file", color = Color.White) }
+        }
+    }
+}
+
+@Composable
+private fun BackupSettingsSheet(status: String?, onExport: () -> Unit, onImport: () -> Unit, onDismiss: () -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 22.dp).padding(bottom = 28.dp)) {
+        Text("Backup and restore", color = TextMain, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+        Text("Export project metadata, conversations, and project instructions as a portable JSON file. Restore merges history and project records. ProTask never puts provider API keys or workspace file contents in this backup; project files remain in the selected folder.", color = TextMuted, fontSize = 13.sp, lineHeight = 19.sp, modifier = Modifier.padding(vertical = 14.dp))
+        Button(onClick = onExport, modifier = Modifier.fillMaxWidth().height(47.dp), colors = ButtonDefaults.buttonColors(containerColor = Accent)) { Text("Export backup", color = Color.White) }
+        Spacer(Modifier.height(8.dp))
+        Button(onClick = onImport, modifier = Modifier.fillMaxWidth().height(47.dp), colors = ButtonDefaults.buttonColors(containerColor = SurfaceRaised)) { Text("Restore backup", color = TextMain) }
+        status?.let { Text(it, color = if (it.startsWith("Backup exported") || it.startsWith("Backup restored")) Color(0xFFA9D7AE) else Color(0xFFFF9B8F), fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.padding(top = 12.dp)) }
+        TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.End)) { Text("Done", color = TextMuted) }
     }
 }
 
@@ -811,7 +1298,7 @@ private fun LabeledInput(label: String, value: String, onValueChange: (String) -
 }
 
 @Composable
-private fun SettingsSheet(version: String, onModels: () -> Unit, onCustomizations: () -> Unit, onSandbox: () -> Unit) {
+private fun SettingsSheet(version: String, onModels: () -> Unit, onCustomizations: () -> Unit, onSandbox: () -> Unit, onBackup: () -> Unit) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 22.dp).padding(bottom = 26.dp)) {
         Text("Settings", color = TextMuted, fontSize = 14.sp, modifier = Modifier.padding(bottom = 12.dp))
         SettingsRow("General", "App behavior and project defaults", Icons.Outlined.Tune) { }
@@ -819,6 +1306,7 @@ private fun SettingsSheet(version: String, onModels: () -> Unit, onCustomization
         SettingsRow("Models", "API providers, keys and base URLs", Icons.Outlined.Search, onModels)
         SettingsRow("Local Sandbox", "Optional Ubuntu on this device", Icons.Outlined.Terminal, onSandbox)
         SettingsRow("Customizations", "Agent tools and permissions", Icons.Outlined.Lock, onCustomizations)
+        SettingsRow("Backup and restore", "Portable chats and project data", Icons.Outlined.Description, onBackup)
         SettingsRow("Shortcuts", "Prototype command list", Icons.Outlined.Checklist) { }
         SettingsRow("About ProTask", "Prototype build $version", Icons.Outlined.AutoAwesome) { }
         Spacer(Modifier.height(18.dp))
@@ -854,48 +1342,60 @@ private fun SettingsRow(title: String, subtitle: String, icon: ImageVector, onCl
 private fun ModelsSheet(
     selectedModel: String,
     providerName: String,
+    initialConfig: ProviderConfig?,
+    testRunning: Boolean,
+    testMessage: String?,
+    discoveredModels: List<ProviderModel>,
     onSelect: (String) -> Unit,
     onProviderName: (String) -> Unit,
+    onSave: (ProviderConfig) -> Unit,
+    onTest: (ProviderConfig) -> Unit,
+    onDelete: () -> Unit,
 ) {
-    var baseUrl by rememberSaveable { mutableStateOf("") }
-    var apiKey by rememberSaveable { mutableStateOf("") }
-    var modelId by rememberSaveable { mutableStateOf("") }
-    var showSaved by rememberSaveable { mutableStateOf(false) }
+    var baseUrl by remember(initialConfig?.id) { mutableStateOf(initialConfig?.baseUrl.orEmpty()) }
+    var apiKey by remember(initialConfig?.id) { mutableStateOf(initialConfig?.apiKey.orEmpty()) }
+    var modelId by remember(initialConfig?.id) { mutableStateOf(initialConfig?.modelId.orEmpty()) }
+    var providerLabel by remember(initialConfig?.id) { mutableStateOf(initialConfig?.label ?: providerName) }
+    var showSaved by remember { mutableStateOf(false) }
+    fun currentConfig() = ProviderConfig(
+        label = providerLabel.trim().ifBlank { "My provider" },
+        baseUrl = baseUrl.trim(), apiKey = apiKey.trim(), modelId = modelId.trim(),
+    )
 
-    Column(Modifier.fillMaxWidth().padding(horizontal = 22.dp).padding(bottom = 28.dp)) {
-        Text("Models", color = TextMain, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
-        Text("Bring your own provider. Nothing is sent in this prototype.", color = TextMuted, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp, bottom = 18.dp))
-        Text("Available in prototype", color = TextMuted, fontSize = 12.sp, modifier = Modifier.padding(bottom = 8.dp))
-        ModelChoice("No model connected", "UI preview only", selectedModel == "No model connected") { onSelect("No model connected") }
-        ModelChoice("OpenAI-compatible", "Your endpoint · key · model ID", selectedModel == "OpenAI-compatible") {
-            onSelect("OpenAI-compatible")
-        }
-        Spacer(Modifier.height(12.dp))
-        HorizontalDivider(color = Stroke)
-        Spacer(Modifier.height(15.dp))
-        Text("Custom provider", color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-        Spacer(Modifier.height(12.dp))
-        LabeledInput("Provider label", providerName, onProviderName, hint = "My API")
-        Spacer(Modifier.height(12.dp))
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 22.dp).padding(bottom = 28.dp)) {
+        Text("Models and providers", color = TextMain, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+        Text("Use your own OpenAI-compatible endpoint. Requests go directly from this device to that provider.", color = TextMuted, fontSize = 13.sp, lineHeight = 18.sp, modifier = Modifier.padding(top = 6.dp, bottom = 18.dp))
+        Text("Provider protocol", color = TextMuted, fontSize = 12.sp, modifier = Modifier.padding(bottom = 8.dp))
+        ModelChoice("OpenAI Chat Completions", "Streaming responses and /models discovery", true) {}
+        LabeledInput("Provider label", providerLabel, { providerLabel = it; onProviderName(it) }, hint = "My API")
+        Spacer(Modifier.height(11.dp))
         LabeledInput("Base URL", baseUrl, { baseUrl = it }, hint = "https://api.example.com/v1", keyboardType = KeyboardType.Uri)
-        Spacer(Modifier.height(12.dp))
-        LabeledInput("API key", apiKey, { apiKey = it }, hint = "Paste a provider key", secret = true)
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(11.dp))
+        LabeledInput("API key", apiKey, { apiKey = it }, hint = "Stored encrypted on this device", secret = true)
+        Spacer(Modifier.height(11.dp))
         LabeledInput("Model ID", modelId, { modelId = it }, hint = "e.g. model-name")
-        Spacer(Modifier.height(8.dp))
-        Text("Prototype note: these values stay on screen only and are not persisted or used for requests yet.", color = TextMuted, fontSize = 12.sp, lineHeight = 17.sp)
-        Spacer(Modifier.height(16.dp))
-        Button(
-            onClick = { showSaved = true },
-            modifier = Modifier.fillMaxWidth().height(49.dp),
-            shape = RoundedCornerShape(14.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = Accent),
-        ) { Text(if (showSaved) "Saved for this preview" else "Save provider preview", color = Color.White) }
-        if (selectedModel != "No model connected") {
-            TextButton(onClick = { onSelect("OpenAI-compatible") }, modifier = Modifier.align(Alignment.CenterHorizontally)) {
-                Text("Use OpenAI-compatible preview", color = Color(0xFFC5C1FF))
+        if (discoveredModels.isNotEmpty()) {
+            Spacer(Modifier.height(13.dp))
+            Text("Discovered models — tap to use", color = TextMuted, fontSize = 12.sp)
+            discoveredModels.take(30).forEach { model ->
+                ModelChoice(model.id, "OpenAI-compatible model", model.id == selectedModel) { modelId = model.id; onSelect(model.id) }
             }
         }
+        testMessage?.let {
+            Text(it, color = if (it.startsWith("Connected") || it.startsWith("Encrypted") || it.startsWith("Provider credentials")) Color(0xFFA9D7AE) else Color(0xFFFF9B8F), fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.padding(top = 10.dp))
+        }
+        Spacer(Modifier.height(14.dp))
+        Button(onClick = { onTest(currentConfig()) }, enabled = !testRunning && baseUrl.isNotBlank() && apiKey.isNotBlank(), modifier = Modifier.fillMaxWidth().height(47.dp), colors = ButtonDefaults.buttonColors(containerColor = SurfaceRaised)) {
+            Text(if (testRunning) "Testing connection…" else "Test connection and find models", color = TextMain)
+        }
+        Spacer(Modifier.height(8.dp))
+        Button(onClick = { onSave(currentConfig()); showSaved = true }, enabled = baseUrl.isNotBlank() && apiKey.isNotBlank() && modelId.isNotBlank(), modifier = Modifier.fillMaxWidth().height(49.dp), shape = RoundedCornerShape(14.dp), colors = ButtonDefaults.buttonColors(containerColor = Accent)) {
+            Text(if (showSaved) "Save provider" else "Save encrypted provider", color = Color.White)
+        }
+        if (initialConfig != null) {
+            TextButton(onClick = onDelete, modifier = Modifier.align(Alignment.CenterHorizontally)) { Text("Remove provider and API key", color = Color(0xFFFFB4AB)) }
+        }
+        Text("Credentials are encrypted with an Android Keystore key. ProTask has no model relay and never writes keys to the Ubuntu environment or project files. Network requests are sent to the Base URL above.", color = TextMuted, fontSize = 11.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 8.dp))
     }
 }
 
@@ -991,12 +1491,13 @@ private fun InspectorSheet() {
 }
 
 @Composable
-private fun ActionsSheet(onNewProject: () -> Unit, onQuickStart: () -> Unit, onModels: () -> Unit, onDismiss: () -> Unit) {
+private fun ActionsSheet(onNewProject: () -> Unit, onQuickStart: () -> Unit, onModels: () -> Unit, onFiles: () -> Unit, onDismiss: () -> Unit) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 22.dp).padding(bottom = 28.dp)) {
         Text("Actions", color = TextMuted, fontSize = 14.sp, modifier = Modifier.padding(bottom = 12.dp))
         ActionRow("New project", "Create a workspace", Icons.Outlined.CreateNewFolder) { onNewProject() }
         ActionRow("Quick Start", "Start with a temporary project", Icons.Outlined.AutoAwesome) { onQuickStart() }
-        ActionRow("Attach files", "File picker coming in a later build", Icons.Outlined.AttachFile) { onDismiss() }
+        ActionRow("Browse project files", "Read and edit text files with conflict checks", Icons.Outlined.FolderOpen) { onFiles() }
+        ActionRow("Attach files", "Attach workspace files to a prompt", Icons.Outlined.AttachFile) { onDismiss() }
         ActionRow("Choose model", "Select a provider or model", Icons.Outlined.Search) { onModels() }
     }
 }
@@ -1017,13 +1518,22 @@ private fun ActionRow(title: String, subtitle: String, icon: ImageVector, onClic
 }
 
 @Composable
-private fun CustomizationsSheet() {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 22.dp).padding(bottom = 30.dp)) {
-        Text("Customizations", color = TextMain, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
-        Text("Agent behavior will be configurable as the runtime is added.", color = TextMuted, fontSize = 13.sp, modifier = Modifier.padding(top = 7.dp, bottom = 20.dp))
-        ActionRow("Permission mode", "Ask before making changes", Icons.Outlined.Lock) { }
-        ActionRow("Project instructions", "AGENTS.md support planned", Icons.Outlined.Description) { }
-        ActionRow("Tools", "Files · terminal · Git", Icons.Outlined.Terminal) { }
+private fun CustomizationsSheet(projectName: String?, initialInstructions: String, onSave: (String) -> Unit) {
+    var instructions by remember(initialInstructions) { mutableStateOf(initialInstructions) }
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 22.dp).padding(bottom = 30.dp)) {
+        Text("Project instructions", color = TextMain, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+        Text(projectName?.let { "Instructions for $it are included with future bounded agent turns." } ?: "Open a project to edit its instructions.", color = TextMuted, fontSize = 13.sp, lineHeight = 18.sp, modifier = Modifier.padding(top = 7.dp, bottom = 16.dp))
+        OutlinedTextField(
+            value = instructions,
+            onValueChange = { if (it.length <= 20_000) instructions = it },
+            enabled = projectName != null,
+            modifier = Modifier.fillMaxWidth().height(220.dp),
+            placeholder = { Text("Coding conventions, build commands, architecture notes…") },
+            colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Accent, unfocusedBorderColor = Stroke, focusedTextColor = TextMain, unfocusedTextColor = TextMain),
+        )
+        Text("Stored locally with conversation history. API keys and provider settings are not exported with project instructions.", color = TextMuted, fontSize = 11.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 8.dp))
+        Spacer(Modifier.height(14.dp))
+        Button(onClick = { onSave(instructions) }, enabled = projectName != null, modifier = Modifier.fillMaxWidth().height(48.dp), colors = ButtonDefaults.buttonColors(containerColor = Accent)) { Text("Save instructions", color = Color.White) }
     }
 }
 
