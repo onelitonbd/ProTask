@@ -134,6 +134,15 @@ class WorkspaceBridge(
         return output.toString(StandardCharsets.UTF_8.name())
     }
 
+    /** Removes a file only if it still matches the reviewed content. */
+    fun deleteFileIfUnchanged(relativeFile: String, expectedContent: String) {
+        val document = resolve(relativeFile)
+        require(document.isFile && readText(relativeFile) == expectedContent) {
+            "Workspace file changed after review. Undo was refused to avoid losing newer work."
+        }
+        require(document.delete()) { "Workspace provider could not remove the reviewed file." }
+    }
+
     /** Legacy direct writer retained for internal callers; agent writes use reviewed conditional writes. */
     fun writeText(relativeFile: String, text: String) {
         val segments = WorkspacePathPolicy.fileSegments(relativeFile)

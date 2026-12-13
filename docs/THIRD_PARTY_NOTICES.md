@@ -7,6 +7,12 @@
 - License: GNU General Public License, version 2 or (at the licensee's option) any later version.
 - ProTask builds PRoot as a separate executable component; it is not statically or dynamically linked into the Android application code.
 
+## Eclipse JGit (offline Git status, diff, and commit)
+
+- Upstream: [eclipse-jgit/jgit](https://github.com/eclipse-jgit/jgit)
+- Version: `6.10.0.202406032230-r`
+- License: Eclipse Distribution License 1.0 (BSD-style); the required license and upstream notice are included in `assets/third-party/JGIT-EDL-1.0.txt` and `assets/third-party/JGIT-NOTICE.md`.
+
 ## Talloc (statically linked into PRoot)
 
 - Upstream: [Samba talloc](https://www.samba.org/ftp/talloc/)

@@ -102,6 +102,10 @@ import com.onelitonbd.protask.workspace.PendingWorkspaceEdit
 import com.onelitonbd.protask.workspace.ConversationStore
 import com.onelitonbd.protask.workspace.StoredConversation
 import com.onelitonbd.protask.workspace.PortableBackupManager
+import com.onelitonbd.protask.workspace.WorkspaceEditJournal
+import com.onelitonbd.protask.workspace.AppliedWorkspaceEdit
+import com.onelitonbd.protask.workspace.WorkspaceGitService
+import com.onelitonbd.protask.workspace.GitSnapshot
 import com.onelitonbd.protask.provider.ChatMessage
 import com.onelitonbd.protask.provider.OpenAiCompatibleClient
 import com.onelitonbd.protask.provider.ProviderConfig
@@ -166,7 +170,7 @@ private data class Project(
     val name: String get() = workspace.name
 }
 private enum class Page { PROJECTS, CHAT }
-private enum class Sheet { NEW_PROJECT, QUICK_START, SETTINGS, SANDBOX, MODELS, PROJECTS, INSPECTOR, ACTIONS, CUSTOMIZATIONS, CONVERSATION_MENU, WORKSPACE_FILES, FILE_EDITOR, BACKUP }
+private enum class Sheet { NEW_PROJECT, QUICK_START, SETTINGS, SANDBOX, MODELS, PROJECTS, INSPECTOR, ACTIONS, CUSTOMIZATIONS, CONVERSATION_MENU, WORKSPACE_FILES, FILE_EDITOR, BACKUP, GIT }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -174,6 +178,7 @@ private fun ProTaskApp() {
     val context = LocalContext.current
     val repository = remember(context) { WorkspaceRepository(context) }
     val conversationStore = remember(context) { ConversationStore(context) }
+    val editJournal = remember(context) { WorkspaceEditJournal(context) }
     val sandboxManager = remember(context) { PRootSandboxManager(context) }
     val providerVault = remember(context) { ProviderVault(context) }
     val providerClient = remember { OpenAiCompatibleClient() }
@@ -189,6 +194,7 @@ private fun ProTaskApp() {
     var fileBrowserPath by rememberSaveable { mutableStateOf("") }
     var selectedFilePath by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedFileOriginal by remember { mutableStateOf<String?>(null) }
+    var undoEdit by remember { mutableStateOf<AppliedWorkspaceEdit?>(activeProject?.let { editJournal.latest(it.id) }) }
     var sandboxSmokeResult by rememberSaveable { mutableStateOf<String?>(null) }
     var sandboxSmokeError by rememberSaveable { mutableStateOf<String?>(null) }
     var sandboxSmokeRunning by remember { mutableStateOf(false) }
@@ -425,10 +431,17 @@ activeConversation = Conversation(title = text.take(80), preview = "now")
         generationJob = screenScope.launch {
             try {
                 val result = if (approve) {
-                    withContext(Dispatchers.IO) {
-                        WorkspaceBridge(context, Uri.parse(project.workspace.treeUri)).writeTextIfUnchanged(
-                            edit.path, edit.originalContent, edit.proposedContent,
-                        )
+                    undoEdit = withContext(Dispatchers.IO) {
+                        val record = editJournal.record(project.id, edit.path, edit.originalContent, edit.proposedContent)
+                        try {
+                            WorkspaceBridge(context, Uri.parse(project.workspace.treeUri)).writeTextIfUnchanged(
+                                edit.path, edit.originalContent, edit.proposedContent,
+                            )
+                            record
+                        } catch (error: Exception) {
+                            editJournal.remove(record.id)
+                            throw error
+                        }
                     }
                     "Approved and applied the reviewed edit to ${edit.path}."
                 } else {
@@ -446,6 +459,25 @@ activeConversation = Conversation(title = text.take(80), preview = "now")
             } finally {
                 generationRunning = false
                 generationJob = null
+            }
+        }
+    }
+
+    fun undoLastWorkspaceEdit() {
+        val edit = undoEdit ?: return
+        val project = activeProject ?: return
+        screenScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val bridge = WorkspaceBridge(context, Uri.parse(project.workspace.treeUri))
+                    if (edit.originalContent == null) bridge.deleteFileIfUnchanged(edit.path, edit.appliedContent)
+                    else bridge.writeTextIfUnchanged(edit.path, edit.appliedContent, edit.originalContent)
+                    editJournal.remove(edit.id)
+                }
+                undoEdit = editJournal.latest(project.id)
+                chatError = "Undo completed for ${edit.path}."
+            } catch (error: Exception) {
+                chatError = error.message ?: "Undo was refused or failed."
             }
         }
     }
@@ -539,6 +571,7 @@ activeConversation = Conversation(title = text.take(80), preview = "now")
                                 },
                                 onCreateConversation = {
                                     activeProject = project
+                                    undoEdit = editJournal.latest(project.id)
                                     activeConversation = Conversation(title = "New conversation")
                                     sentMessages.clear()
                                     chatError = null
@@ -546,6 +579,7 @@ activeConversation = Conversation(title = text.take(80), preview = "now")
                                 },
                                 onOpenConversation = { conversation ->
                                     activeProject = project
+                                    undoEdit = editJournal.latest(project.id)
                                     activeConversation = conversation
                                     sentMessages.clear()
                                     sentMessages.addAll(conversationStore.messages(conversation.id))
@@ -581,6 +615,8 @@ activeConversation = Conversation(title = text.take(80), preview = "now")
                     error = chatError,
                     generating = generationRunning,
                     pendingEdit = pendingWorkspaceEdit,
+                    undoEdit = undoEdit,
+                    onUndoEdit = { undoLastWorkspaceEdit() },
                     onApproveEdit = { resolveWorkspaceEdit(true) },
                     onRejectEdit = { resolveWorkspaceEdit(false) },
                     onStop = { generationJob?.cancel() },
@@ -786,6 +822,7 @@ activeConversation = Conversation(title = text.take(80), preview = "now")
                         },
                     ) else Text("No file is open.", color = TextMuted, modifier = Modifier.padding(24.dp))
                 }
+                Sheet.GIT -> activeProject?.let { project -> GitStatusSheet(project.workspace) } ?: Text("Open a project to inspect Git status.", color = TextMuted, modifier = Modifier.padding(24.dp))
                 Sheet.BACKUP -> BackupSettingsSheet(
                     status = backupStatus,
                     onExport = { exportBackup.launch("protask-backup.json") },
@@ -805,6 +842,7 @@ activeConversation = Conversation(title = text.take(80), preview = "now")
                     },
                     onModels = { activeSheet = Sheet.MODELS },
                     onFiles = { fileBrowserPath = ""; activeSheet = Sheet.WORKSPACE_FILES },
+                    onGit = { activeSheet = Sheet.GIT },
                     onDismiss = { activeSheet = null },
                 )
                 Sheet.CUSTOMIZATIONS -> CustomizationsSheet(
@@ -1032,6 +1070,8 @@ private fun ChatBody(
     error: String?,
     generating: Boolean,
     pendingEdit: PendingWorkspaceEdit?,
+    undoEdit: AppliedWorkspaceEdit?,
+    onUndoEdit: () -> Unit,
     onApproveEdit: () -> Unit,
     onRejectEdit: () -> Unit,
     onStop: () -> Unit,
@@ -1078,6 +1118,14 @@ private fun ChatBody(
                         TextButton(onClick = onRejectEdit) { Text("Deny", color = Color(0xFFFFB4AB)) }
                         Button(onClick = onApproveEdit, enabled = !generating, colors = ButtonDefaults.buttonColors(containerColor = Accent)) { Text("Approve edit", color = Color.White) }
                     }
+                }
+            }
+        }
+        undoEdit?.let { edit ->
+            item {
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color(0xFF1C1B25)).padding(horizontal = 12.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Changed ${edit.path}", color = TextMuted, fontSize = 12.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    TextButton(onClick = onUndoEdit, enabled = !generating) { Text("Undo", color = Color(0xFFC5C1FF)) }
                 }
             }
         }
@@ -1183,6 +1231,93 @@ private fun WorkspaceFileEditorSheet(path: String, original: String, onCancel: (
             TextButton(onClick = onCancel) { Text("Cancel", color = TextMuted) }
             Button(onClick = { onSave(text) }, enabled = text != original, colors = ButtonDefaults.buttonColors(containerColor = Accent)) { Text("Save file", color = Color.White) }
         }
+    }
+}
+
+@Composable
+private fun GitStatusSheet(project: WorkspaceProject) {
+    val context = LocalContext.current
+    val service = remember(context) { WorkspaceGitService(context) }
+    val scope = rememberCoroutineScope()
+    var snapshot by remember(project.id) { mutableStateOf<GitSnapshot?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf<String?>(null) }
+    var commitMessage by rememberSaveable(project.id) { mutableStateOf("") }
+    var author by rememberSaveable(project.id) { mutableStateOf("ProTask user") }
+    var email by rememberSaveable(project.id) { mutableStateOf("user@local") }
+
+    fun refresh() {
+        if (busy) return
+        scope.launch {
+            busy = true
+            message = null
+            try {
+                snapshot = withContext(Dispatchers.IO) { service.status(project.id, Uri.parse(project.treeUri)) }
+            } catch (error: Exception) {
+                message = error.message ?: "Could not read Git status."
+            } finally {
+                busy = false
+            }
+        }
+    }
+    LaunchedEffect(project.id) { refresh() }
+
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp).padding(bottom = 28.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Git status", color = TextMain, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                Text(project.name, color = TextMuted, fontSize = 12.sp, modifier = Modifier.padding(top = 3.dp))
+            }
+            TextButton(onClick = { refresh() }, enabled = !busy) { Text("Refresh", color = Color(0xFFC5C1FF)) }
+        }
+        Text("Git runs offline on a bounded private mirror. A commit updates only this project's .git metadata; project files are rechecked before commit sync. Limits: 5,000 files, 150 MB total and 20 MB per file.", color = TextMuted, fontSize = 11.sp, lineHeight = 16.sp, modifier = Modifier.padding(vertical = 10.dp))
+        if (busy) Text("Scanning selected project…", color = TextMuted, fontSize = 13.sp)
+        snapshot?.let { state ->
+            if (!state.isRepository) {
+                Text("No Git repository found. Creating a commit will initialize a .git folder in this selected workspace.", color = Color(0xFFFFD58C), fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.padding(vertical = 8.dp))
+            }
+            state.message?.let { Text(it, color = if (it.startsWith("Commit created") || it.startsWith("No changes")) Color(0xFFA9D7AE) else Color(0xFFFFD58C), fontSize = 12.sp, modifier = Modifier.padding(vertical = 6.dp)) }
+            if (state.changes.isNotEmpty()) {
+                Text("Changed files (${state.changes.size})", color = TextMain, fontSize = 14.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(top = 9.dp, bottom = 5.dp))
+                state.changes.forEach { change ->
+                    Text("${change.status}  ${change.path}", color = if (change.status == "Conflict") Color(0xFFFF9B8F) else TextMuted, fontSize = 12.sp, modifier = Modifier.padding(vertical = 3.dp))
+                }
+            } else if (state.isRepository) {
+                Text("Working tree clean", color = Color(0xFFA9D7AE), fontSize = 13.sp, modifier = Modifier.padding(vertical = 8.dp))
+            }
+            if (state.diff.isNotBlank()) {
+                Text("Diff preview", color = TextMain, fontSize = 14.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(top = 12.dp, bottom = 5.dp))
+                Text(state.diff.take(40_000), color = TextMuted, fontSize = 10.sp, lineHeight = 14.sp, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color(0xFF151518)).padding(10.dp))
+            }
+        }
+        message?.let { Text(it, color = Color(0xFFFF9B8F), fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.padding(vertical = 7.dp)) }
+        Spacer(Modifier.height(12.dp))
+        LabeledInput("Commit message", commitMessage, { commitMessage = it }, hint = "Describe this checkpoint")
+        Spacer(Modifier.height(9.dp))
+        LabeledInput("Author name", author, { author = it }, hint = "Your name")
+        Spacer(Modifier.height(9.dp))
+        LabeledInput("Author email", email, { email = it }, hint = "you@example.com", keyboardType = KeyboardType.Email)
+        Spacer(Modifier.height(12.dp))
+        Button(
+            onClick = {
+                scope.launch {
+                    busy = true
+                    message = null
+                    try {
+                        snapshot = withContext(Dispatchers.IO) { service.commit(project.id, Uri.parse(project.treeUri), commitMessage, author, email) }
+                        commitMessage = ""
+                    } catch (error: Exception) {
+                        message = error.message ?: "Commit failed safely. Refresh and retry."
+                    } finally {
+                        busy = false
+                    }
+                }
+            },
+            enabled = !busy && commitMessage.isNotBlank() && snapshot?.let { !it.isRepository || it.changes.isNotEmpty() } == true,
+            modifier = Modifier.fillMaxWidth().height(48.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = Accent),
+        ) { Text(if (busy) "Working…" else if (snapshot?.isRepository == false) "Initialize and commit" else "Commit selected workspace changes", color = Color.White) }
+        Text("ProTask does not push or fetch. Commit is local and updates Git metadata only after safety checks.", color = TextMuted, fontSize = 11.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 8.dp))
     }
 }
 
@@ -1493,12 +1628,13 @@ private fun InspectorSheet() {
 }
 
 @Composable
-private fun ActionsSheet(onNewProject: () -> Unit, onQuickStart: () -> Unit, onModels: () -> Unit, onFiles: () -> Unit, onDismiss: () -> Unit) {
+private fun ActionsSheet(onNewProject: () -> Unit, onQuickStart: () -> Unit, onModels: () -> Unit, onFiles: () -> Unit, onGit: () -> Unit, onDismiss: () -> Unit) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 22.dp).padding(bottom = 28.dp)) {
         Text("Actions", color = TextMuted, fontSize = 14.sp, modifier = Modifier.padding(bottom = 12.dp))
         ActionRow("New project", "Create a workspace", Icons.Outlined.CreateNewFolder) { onNewProject() }
         ActionRow("Quick Start", "Start with a temporary project", Icons.Outlined.AutoAwesome) { onQuickStart() }
         ActionRow("Browse project files", "Read and edit text files with conflict checks", Icons.Outlined.FolderOpen) { onFiles() }
+        ActionRow("Git status and commit", "Offline repository status, diff and commit", Icons.Outlined.Terminal) { onGit() }
         ActionRow("Attach files", "Attach workspace files to a prompt", Icons.Outlined.AttachFile) { onDismiss() }
         ActionRow("Choose model", "Select a provider or model", Icons.Outlined.Search) { onModels() }
     }

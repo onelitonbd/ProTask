@@ -78,6 +78,29 @@ jobs:
           echo "PROTASK_VERSION_CODE=$((GITHUB_RUN_NUMBER * 100 + GITHUB_RUN_ATTEMPT))" >> "$GITHUB_ENV"
           echo "PROTASK_VERSION_NAME=0.1.${GITHUB_RUN_NUMBER}" >> "$GITHUB_ENV"
 
+      - name: Prepare stable release signing (optional until repository secrets are configured)
+        id: signing
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_SIGNING_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_SIGNING_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_SIGNING_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_SIGNING_KEY_PASSWORD }}
+        run: |
+          if [[ -n "$KEYSTORE_BASE64" && -n "$KEYSTORE_PASSWORD" && -n "$KEY_ALIAS" && -n "$KEY_PASSWORD" ]]; then
+            KEYSTORE_PATH="$RUNNER_TEMP/protask-release.jks"
+            printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+            chmod 600 "$KEYSTORE_PATH"
+            echo "PROTASK_KEYSTORE_FILE=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+            echo "PROTASK_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "PROTASK_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "PROTASK_KEY_PASSWORD=$KEY_PASSWORD" >> "$GITHUB_ENV"
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Stable Android signing secrets are not configured; this run will publish a runner-debug-signed test APK. It will not be a reliable in-place update channel."
+          fi
+
       - name: Build, lint, and test prototype
         id: gradleBuild
         continue-on-error: true
@@ -86,6 +109,10 @@ jobs:
           set +e
           ./gradlew --no-daemon --stacktrace :app:lintDebug :app:testDebugUnitTest :app:assembleDebug > "$RUNNER_TEMP/gradle-build.log" 2>&1
           result=$?
+          if [[ "$result" -eq 0 && "${{ steps.signing.outputs.enabled }}" == "true" ]]; then
+            ./gradlew --no-daemon --stacktrace :app:assembleRelease >> "$RUNNER_TEMP/gradle-build.log" 2>&1
+            result=$?
+          fi
           cat "$RUNNER_TEMP/gradle-build.log"
           exit "$result"
 
@@ -108,20 +135,30 @@ jobs:
       - name: Verify APK and write build summary
         shell: bash
         run: |
-          APK="app/build/outputs/apk/debug/app-debug.apk"
+          if [[ "${{ steps.signing.outputs.enabled }}" == "true" ]]; then
+            APK="app/build/outputs/apk/release/app-release.apk"
+            SIGNING_LABEL="persistent Android release key"
+          else
+            APK="app/build/outputs/apk/debug/app-debug.apk"
+            SIGNING_LABEL="runner-generated Android debug key (not stable across builds)"
+          fi
           test -s "$APK"
+          mkdir -p build/release
+          cp "$APK" "build/release/ProTask-Android-v${PROTASK_VERSION_NAME}-${PROTASK_VERSION_CODE}.apk"
           APK_SIGNER=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)
           test -n "$APK_SIGNER"
           "$APK_SIGNER" verify --verbose "$APK"
           SHA=$(sha256sum "$APK" | awk '{print $1}')
           {
-            echo "## ProTask Android prototype"
+            echo "## ProTask Android build"
             echo "- Version: ${PROTASK_VERSION_NAME} (versionCode ${PROTASK_VERSION_CODE})"
             echo "- Package: com.onelitonbd.protask"
             echo "- APK SHA-256: ${SHA}"
-            echo "- Signed with the GitHub runner's Android debug key; no signing secrets are required."
-            echo "- Includes the separately built GPL PRoot component for arm64-v8a; corresponding PRoot and talloc sources are attached to the release."
-            echo "- Prototype release: future in-place updates need the same signing key; production signing setup is a later step."
+            echo "- Signing: ${SIGNING_LABEL}"
+            echo "- Includes the separately built GPL PRoot component for arm64-v8a; matching PRoot/talloc sources and notices are attached."
+            if [[ "${{ steps.signing.outputs.enabled }}" != "true" ]]; then
+              echo "- Configure all four ANDROID_SIGNING_* repository secrets to enable stable in-place updates."
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload versioned APK artifact
@@ -129,7 +166,7 @@ jobs:
         with:
           name: ProTask-Android-v${{ env.PROTASK_VERSION_NAME }}-${{ env.PROTASK_VERSION_CODE }}
           path: |
-            app/build/outputs/apk/debug/app-debug.apk
+            build/release/ProTask-Android-v*.apk
             build/proot-component-source.tar.gz
           if-no-files-found: error
           retention-days: 90
@@ -146,9 +183,9 @@ jobs:
 
             The APK contains a separately built PRoot/Talloc component. Its exact corresponding sources and license texts are attached as `proot-component-source.tar.gz`; Ubuntu itself is downloaded from Canonical only after the user taps Install.
 
-            This APK uses GitHub Actions' debug signing key so no repository secrets are needed. Keep in mind that a runner-generated debug key may differ on later builds; stable in-place upgrades require a persistent signing key in a later release pipeline.
+            When all four `ANDROID_SIGNING_*` repository secrets are configured, this release is signed with the persistent Android release key and can update earlier releases signed with that same key. Without them, the APK uses a runner-generated debug key for testing only and is not a stable in-place update channel. Never upload a keystore or its passwords to source control or chat.
           prerelease: true
           make_latest: false
           files: |
-            app/build/outputs/apk/debug/app-debug.apk
+            build/release/ProTask-Android-v*.apk
             build/proot-component-source.tar.gz

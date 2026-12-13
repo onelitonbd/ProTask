@@ -6,6 +6,10 @@ plugins {
 
 val buildCode = providers.environmentVariable("PROTASK_VERSION_CODE").orElse("1").get().toInt()
 val buildName = providers.environmentVariable("PROTASK_VERSION_NAME").orElse("0.1.0-prototype").get()
+val stableKeystore = providers.environmentVariable("PROTASK_KEYSTORE_FILE").orNull
+val stableKeystorePassword = providers.environmentVariable("PROTASK_KEYSTORE_PASSWORD").orNull
+val stableKeyAlias = providers.environmentVariable("PROTASK_KEY_ALIAS").orNull
+val stableKeyPassword = providers.environmentVariable("PROTASK_KEY_PASSWORD").orNull
 
 android {
     namespace = "com.onelitonbd.protask"
@@ -25,8 +29,20 @@ android {
         )
     }
 
+    signingConfigs {
+        create("stableRelease") {
+            if (stableKeystore != null) {
+                storeFile = file(stableKeystore)
+                storePassword = stableKeystorePassword
+                keyAlias = stableKeyAlias
+                keyPassword = stableKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
+            if (stableKeystore != null) signingConfig = signingConfigs.getByName("stableRelease")
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
@@ -75,6 +91,7 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.navigation:navigation-compose:2.8.5")
+    implementation("org.eclipse.jgit:org.eclipse.jgit:6.10.0.202406032230-r")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
