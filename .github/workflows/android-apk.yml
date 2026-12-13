@@ -41,7 +41,11 @@ jobs:
       - name: Install Android 35 platform and build tools
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" "platform-tools"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" "platform-tools" "ndk;27.2.12479018"
+
+      - name: Build the GPL-licensed PRoot component and source bundle
+        shell: bash
+        run: ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018" scripts/build-proot-arm64.sh
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -94,6 +98,7 @@ jobs:
             echo "- Package: com.onelitonbd.protask"
             echo "- APK SHA-256: ${SHA}"
             echo "- Signed with the GitHub runner's Android debug key; no signing secrets are required."
+            echo "- Includes the separately built GPL PRoot component for arm64-v8a; corresponding PRoot and talloc sources are attached to the release."
             echo "- Prototype release: future in-place updates need the same signing key; production signing setup is a later step."
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -101,7 +106,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ProTask-Android-v${{ env.PROTASK_VERSION_NAME }}-${{ env.PROTASK_VERSION_CODE }}
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: |
+            app/build/outputs/apk/debug/app-debug.apk
+            build/proot-component-source.tar.gz
           if-no-files-found: error
           retention-days: 90
 
@@ -113,9 +120,13 @@ jobs:
           target_commitish: ${{ github.sha }}
           name: ProTask Android v${{ env.PROTASK_VERSION_NAME }} (build ${{ env.PROTASK_VERSION_CODE }})
           body: |
-            Android-native ProTask UI prototype.
+            Android-native ProTask prototype with optional on-demand Ubuntu installation on supported arm64 devices.
+
+            The APK contains a separately built PRoot/Talloc component. Its exact corresponding sources and license texts are attached as `proot-component-source.tar.gz`; Ubuntu itself is downloaded from Canonical only after the user taps Install.
 
             This APK uses GitHub Actions' debug signing key so no repository secrets are needed. Keep in mind that a runner-generated debug key may differ on later builds; stable in-place upgrades require a persistent signing key in a later release pipeline.
           prerelease: true
           make_latest: false
-          files: app/build/outputs/apk/debug/app-debug.apk
+          files: |
+            app/build/outputs/apk/debug/app-debug.apk
+            build/proot-component-source.tar.gz

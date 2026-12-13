@@ -1,6 +1,6 @@
 # ProTask — Android Coding Agent Project Plan
 
-**Status:** Prototype 0.1 built and published through GitHub Actions. This plan defines the next milestones; it is not a claim that the listed capabilities are already implemented.
+**Status:** Prototype 0.1 and persistent-workspace Milestone 1 are complete. Milestone 2 (optional ARM64 Ubuntu/PRoot sandbox) is in progress; later milestones remain sequenced behind its tests.
 
 ## 1. Product goal
 
@@ -60,7 +60,7 @@ Keep the UI, agent loop, workspace policy, and sandbox implementation behind sep
 - GitHub Actions builds, verifies, uploads, and publishes a versioned prototype APK without provider secrets.
 - **Not implemented:** real folder access, model requests, local Ubuntu, shell, or code-editing tools.
 
-### Milestone 1 — Persistent workspace foundation (next)
+### Milestone 1 — Persistent workspace foundation (complete)
 
 - Replace the mock folder picker with Android's Storage Access Framework folder picker.
 - Save the selected tree grant and project metadata; restore the project list after process restart and app update.
@@ -69,14 +69,17 @@ Keep the UI, agent loop, workspace policy, and sandbox implementation behind sep
 
 **Done when:** a user can select a folder, create/reopen a project, and verify project files remain after closing/reopening ProTask; tests prove a workspace-relative operation cannot escape the selected workspace. No shell execution yet.
 
-### Milestone 2 — Optional local Ubuntu sandbox
+### Milestone 2 — Optional local Ubuntu sandbox (in progress)
 
 - Add `SandboxManager` interface and a PRoot implementation for supported ARM64 Android devices.
+- Build PRoot/Talloc from pinned upstream sources in CI; distribute their corresponding source and license notices with every APK that contains the GPL component.
+- Keep the Ubuntu rootfs download checksum-pinned and install-on-demand. Do not bundle the rootfs in the APK.
+- Keep the SAF workspace outside the resettable distro. Do not expose it to Ubuntu until the M4 mirror/sync conflict contract is implemented and tested.
 - Add Settings → Local Sandbox: choose Ubuntu, show download/storage progress, install/retry, show usage, and reset Ubuntu.
 - Download/extract the Ubuntu rootfs only after user action. Keep rootfs/packages distinct from the persistent workspace; share the same project directory when switching/resetting environments.
 - Add lifecycle handling for cancellation, low storage, process death, app backgrounding, and failed extraction. Do not claim Android root or VM-level isolation.
 
-**Done when:** Ubuntu installs on demand, runs a harmless shell command, survives app updates/restarts, and resetting the distro leaves the user's project files intact. The install size and PRoot limitations are visible in the UI.
+**Done when:** Ubuntu installs on demand, runs a harmless fixed smoke-test command, survives app updates/restarts, and resetting the distro leaves the user's project files intact. The install size and PRoot limitations are visible in the UI. The SAF workspace stays outside the rootfs and is not bind-mounted into Ubuntu until M4's crash-safe mirror/conflict tests pass.
 
 ### Milestone 3 — BYOK provider connectivity
 
@@ -119,6 +122,6 @@ Keep the UI, agent loop, workspace policy, and sandbox implementation behind sep
 - Keep network access and destructive shell commands behind explicit controls; do not promise network isolation that PRoot does not provide.
 - Do not store the only copy of user code, chats, or provider credentials in a disposable rootfs.
 
-## 6. Immediate next task
+## 6. Current task
 
-Implement **Milestone 1 only**: real SAF folder selection, persistent project/workspace metadata, and the safe workspace bridge contract. Keep Ubuntu installation and agent execution out of that change until workspace persistence and path-boundary tests pass.
+Implement and validate **Milestone 2**: optional ARM64 Ubuntu installation via a separately built PRoot component, safe staging/extraction, storage/progress/retry/reset controls, and a fixed smoke test. Do not expose arbitrary shell commands or mount the SAF workspace until the later approval-gated tools and crash-safe workspace mirror are ready. The next milestone after M2 is encrypted BYOK provider connectivity (M3).

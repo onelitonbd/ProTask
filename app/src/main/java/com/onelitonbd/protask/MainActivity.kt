@@ -68,6 +68,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -90,6 +91,10 @@ import androidx.compose.foundation.layout.WindowInsets as ComposeWindowInsets
 import com.onelitonbd.protask.workspace.WorkspaceAccess
 import com.onelitonbd.protask.workspace.WorkspaceProject
 import com.onelitonbd.protask.workspace.WorkspaceRepository
+import com.onelitonbd.protask.sandbox.PRootSandboxManager
+import com.onelitonbd.protask.sandbox.SandboxSettingsSheet
+import com.onelitonbd.protask.sandbox.UbuntuInstallWorker
+import kotlinx.coroutines.launch
 
 private val AppBg = Color(0xFF0D0D0F)
 private val SheetBg = Color(0xFF111113)
@@ -136,13 +141,18 @@ private data class Project(
     val name: String get() = workspace.name
 }
 private enum class Page { PROJECTS, CHAT }
-private enum class Sheet { NEW_PROJECT, QUICK_START, SETTINGS, MODELS, PROJECTS, INSPECTOR, ACTIONS, CUSTOMIZATIONS, CONVERSATION_MENU }
+private enum class Sheet { NEW_PROJECT, QUICK_START, SETTINGS, SANDBOX, MODELS, PROJECTS, INSPECTOR, ACTIONS, CUSTOMIZATIONS, CONVERSATION_MENU }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ProTaskApp() {
     val context = LocalContext.current
     val repository = remember(context) { WorkspaceRepository(context) }
+    val sandboxManager = remember(context) { PRootSandboxManager(context) }
+    val screenScope = rememberCoroutineScope()
+    var sandboxSmokeResult by rememberSaveable { mutableStateOf<String?>(null) }
+    var sandboxSmokeError by rememberSaveable { mutableStateOf<String?>(null) }
+    var sandboxSmokeRunning by remember { mutableStateOf(false) }
     val projects = remember(repository) {
         mutableStateListOf<Project>().apply {
             addAll(repository.loadProjects().map(::Project))
@@ -387,6 +397,33 @@ private fun ProTaskApp() {
                     version = BuildConfig.VERSION_NAME,
                     onModels = { activeSheet = Sheet.MODELS },
                     onCustomizations = { activeSheet = Sheet.CUSTOMIZATIONS },
+                    onSandbox = { activeSheet = Sheet.SANDBOX },
+                )
+                Sheet.SANDBOX -> SandboxSettingsSheet(
+                    manager = sandboxManager,
+                    smokeResult = sandboxSmokeResult,
+                    smokeError = sandboxSmokeError,
+                    smokeRunning = sandboxSmokeRunning,
+                    onInstall = { sandboxManager.installUbuntu() },
+                    onCancelInstall = { sandboxManager.cancelInstall() },
+                    onSmokeTest = {
+                        screenScope.launch {
+                            sandboxSmokeRunning = true
+                            sandboxSmokeResult = null
+                            sandboxSmokeError = null
+                            runCatching { sandboxManager.runSmokeTest() }
+                                .onSuccess { sandboxSmokeResult = it }
+                                .onFailure { sandboxSmokeError = it.message ?: "Ubuntu smoke test failed." }
+                            sandboxSmokeRunning = false
+                        }
+                    },
+                    onReset = {
+                        screenScope.launch {
+                            runCatching { sandboxManager.resetUbuntu() }
+                                .onFailure { sandboxSmokeError = it.message ?: "Ubuntu reset failed." }
+                            sandboxSmokeResult = null
+                        }
+                    },
                 )
                 Sheet.MODELS -> ModelsSheet(
                     selectedModel = selectedModel,
@@ -774,12 +811,13 @@ private fun LabeledInput(label: String, value: String, onValueChange: (String) -
 }
 
 @Composable
-private fun SettingsSheet(version: String, onModels: () -> Unit, onCustomizations: () -> Unit) {
+private fun SettingsSheet(version: String, onModels: () -> Unit, onCustomizations: () -> Unit, onSandbox: () -> Unit) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 22.dp).padding(bottom = 26.dp)) {
         Text("Settings", color = TextMuted, fontSize = 14.sp, modifier = Modifier.padding(bottom = 12.dp))
         SettingsRow("General", "App behavior and project defaults", Icons.Outlined.Tune) { }
         SettingsRow("Appearance", "Dark theme", Icons.Outlined.AutoAwesome) { }
         SettingsRow("Models", "API providers, keys and base URLs", Icons.Outlined.Search, onModels)
+        SettingsRow("Local Sandbox", "Optional Ubuntu on this device", Icons.Outlined.Terminal, onSandbox)
         SettingsRow("Customizations", "Agent tools and permissions", Icons.Outlined.Lock, onCustomizations)
         SettingsRow("Shortcuts", "Prototype command list", Icons.Outlined.Checklist) { }
         SettingsRow("About ProTask", "Prototype build $version", Icons.Outlined.AutoAwesome) { }
